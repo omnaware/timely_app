@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "124606791363",
+    "project_id": "timely-8fda3",
+    "storage_bucket": "timely-8fda3.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:124606791363:android:619fd479e2e3e7dc08ac76",
+        "android_client_info": {
+          "package_name": "com.lonecode"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBMYAgU7b28iteB3ie5VSFghIRZSd4vSBA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
