@@ -46,6 +46,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.runtime.mutableStateListOf
 import androidx.navigation.NavController
 import androidx.navigation.NavHostController
+import com.lonecode.nav.AppDestinations
 import com.lonecode.nav.Screen
 
 @Composable
@@ -74,7 +75,7 @@ fun DashboardScreen(userName: String = "Rajesh",
         Spacer(modifier = Modifier.height(24.dp))
 
         QuickActionsSection(
-            onUploadClick = {navController.navigate(Screen.UploadPDF.route)},
+            onUploadClick = {navController.navigate(AppDestinations.UPLOAD_ROUTE)},
             onNotificationClick = {navController.navigate(Screen.Notification.route)},
             onEditTimetableClick = {navController.navigate(Screen.EditTimetable.route)},
             onCreateTimetableClick = {navController.navigate(Screen.CreateTimetable.route)}

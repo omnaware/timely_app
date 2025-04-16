@@ -24,7 +24,6 @@ object SupabaseClient {
             alwaysAutoRefresh = true
         }
         install(Postgrest)
-        install(SessionSource.Storage)
     }
 
 

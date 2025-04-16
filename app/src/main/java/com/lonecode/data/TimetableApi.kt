@@ -7,14 +7,21 @@ import com.lonecode.data.models.auth.SignUpRequest
 import com.lonecode.data.models.auth.SignUpResponse
 import com.lonecode.data.models.notification.NotificationDto
 import com.lonecode.data.models.timetable.Slot
+import com.lonecode.data.models.upload.GenerateTimetableRequest
+import com.lonecode.data.models.upload.GenerateTimetableResponse
+import com.lonecode.data.models.upload.UploadResponse
 import com.lonecode.notification.MsgData
 import com.lonecode.notification.NotificationRequest
 import com.lonecode.notification.NotificationResponse
+import okhttp3.MultipartBody
+import okhttp3.RequestBody
 import retrofit2.Response
 import retrofit2.http.Body
 import retrofit2.http.GET
+import retrofit2.http.Multipart
 import retrofit2.http.POST
 import retrofit2.http.PUT
+import retrofit2.http.Part
 import retrofit2.http.Query
 
 interface TimetableApi {
@@ -56,4 +63,17 @@ interface TimetableApi {
     suspend fun deleteNotification(
         @Body request: MsgData
     )
+
+//    for  uploading the files to get the ai-generated timetables
+    @Multipart
+    @POST("test/upload") // Match your Flask blueprint route: /test/upload
+    suspend fun uploadFiles(
+    @Part("sem") semesterType: RequestBody, // "even" or "odd"
+    @Part files: List<MultipartBody.Part> // List of file parts
+    ): Response<UploadResponse>
+
+    @POST("timetable/generate-timetable") // Adjust path if your blueprint prefix differs
+    suspend fun generateTimetable(
+        @Body request: GenerateTimetableRequest // Send request object in the body
+    ): Response<GenerateTimetableResponse>
 }
