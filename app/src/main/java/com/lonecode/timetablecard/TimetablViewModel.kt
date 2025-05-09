@@ -22,6 +22,9 @@ import android.util.Log
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.lonecode.data.SupabaseClient
+import com.lonecode.data.models.GeneratePdfRequestCorrected
+import com.lonecode.data.models.GeneratePdfResponse
 import com.lonecode.home.WeekdayTab
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -30,14 +33,20 @@ import java.io.IOException
 import java.util.UUID
 import kotlin.math.abs
 
+
 class TimetableViewModel : ViewModel() {
 
     private val _uiState = MutableStateFlow(TimetableUiState())
     val uiState: StateFlow<TimetableUiState> = _uiState.asStateFlow()
 
+    private val _uiEvents = MutableSharedFlow<TimetableUiEvent>(extraBufferCapacity = 1)
+    val uiEvents: SharedFlow<TimetableUiEvent> = _uiEvents.asSharedFlow()
+
+
     private val timetableDataCache = mutableMapOf<Pair<String, WeekdayTab>, List<TimeSlot>>()
     private val timetableApi = RetrofitInstance.api
     private var overlayDismissJob: Job? = null
+    private val TIMETABLE_BUCKET_NAME = "timetables"
 
     companion object {
         const val RECESS_START_TIME = "13:30"
@@ -86,7 +95,8 @@ class TimetableViewModel : ViewModel() {
                     selectedSemesterIndex = targetSemesterIndex,
                     selectedDay = uiDay,
                     showAddEditDialog = false, // Close dialogs
-                    showDeleteConfirmationDialog = false
+                    showDeleteConfirmationDialog = false,
+                    showDownloadSemesterDialog = false
                 )
             }
             Log.d("TimetableViewModel", "Loaded ${cachedData.size} slots from cache for $cacheKey.")
@@ -132,7 +142,8 @@ class TimetableViewModel : ViewModel() {
                         isLoading = false,
                         timeSlots = finalTimeSlots,
                         selectedSemesterIndex = targetSemesterIndex,
-                        selectedDay = uiDay
+                        selectedDay = uiDay,
+                        showDownloadSemesterDialog = false
                     )
                 }
                 Log.d("TimetableViewModel", "UI updated for $cacheKey.")
@@ -151,6 +162,435 @@ class TimetableViewModel : ViewModel() {
                     )
                 }
                 showOverlayMessage(errorMsg, Color.Red, Color.White)
+            }
+        }
+    }
+    // --- NEW Download Functionality ---
+
+    fun onDownloadClick() {
+        Log.d("ViewModel", "Download button clicked. Showing semester dialog.")
+        // Ensure semesters list is loaded before showing the dialog
+        if (_uiState.value.semesters.isEmpty()) {
+            showOverlayMessage("Cannot download: Semester list not loaded.", Color.Yellow, Color.Black)
+            loadDropdownDataIfNeeded(forceReload = true) // Attempt to load
+            return
+        }
+        _uiState.update { it.copy(showDownloadSemesterDialog = true) }
+    }
+
+    // Handler for dismissing the download semester selection dialog
+    fun dismissDownloadSemesterDialog() {
+        _uiState.update { it.copy(showDownloadSemesterDialog = false) }
+    }
+
+    fun onSemesterSelectedForDownload(semester: String) {
+        dismissDownloadSemesterDialog() // Close the dialog immediately
+
+        Log.d("ViewModel", "Starting PDF download process for entire semester: $semester")
+        _uiState.update { it.copy(isDownloadingFile = true) } // Indicate process is starting
+
+        viewModelScope.launch {
+            var success = false
+            var message = "Preparing data for $semester..." // Initial message
+            var pdfUrl: String? = null
+
+            try {
+                // --- Step 1: Ensure data for ALL days of the semester is fetched and cached ---
+                // We need data for Mon-Sat for the selected semester
+                val allSemesterSlots = mutableListOf<TimeSlot>()
+                val fetchJobs = WeekdayTab.values().map { day -> // Assuming Mon-Sat only for timetable PDFs
+                    async {
+                        // Check cache first, otherwise fetch
+                        val cacheKey = Pair(semester, day)
+                        val cachedDayData = timetableDataCache[cacheKey]
+                        if (cachedDayData != null) {
+                            Log.d("DownloadFetch", "Cache hit for $semester / $day")
+                            cachedDayData
+                        } else {
+                            Log.d("DownloadFetch", "Cache miss for $semester / $day. Fetching...")
+                            try {
+                                val apiSemesterString = mapUiSemesterToApiString(semester) ?: throw IllegalStateException("Invalid semester")
+                                val apiDayString = mapWeekdayTabToApiString(day)
+                                val apiSlots = timetableApi.getTimetableForDay(apiSemesterString, apiDayString)
+                                Log.d("DownloadFetch", "Fetched ${apiSlots.size} slots for $semester / $day")
+
+                                // Map and merge with standard/recess slots
+                                val mappedSlots = mapApiResponseToUiTimeSlots(apiSlots, semester, day)
+                                val mergedSlots = mergeWithStandardSlots(mappedSlots, day)
+                                val finalSlots = ensureFixedRecessSlot(mergedSlots.toMutableList(), semester, day)
+
+                                // Update cache for this specific day/semester
+                                timetableDataCache[cacheKey] = finalSlots
+                                Log.d("DownloadFetch", "Cached ${finalSlots.size} slots for $semester / $day")
+                                finalSlots
+                            } catch (e: Exception) {
+                                Log.e("DownloadFetch", "Failed to fetch/process data for $semester / $day: ${e.message}", e)
+                                // Return empty list for this day on failure, continue with others
+                                emptyList()
+                            }
+                        }
+                    }
+                }
+
+                // Await all parallel fetch jobs and collect results
+                val results = fetchJobs.awaitAll()
+                allSemesterSlots.addAll(results.flatten()) // Combine all slots from all days
+
+                Log.d("ViewModel", "Collected ${allSemesterSlots.size} time slots for all days of $semester.")
+
+                if (allSemesterSlots.isEmpty()) {
+                    // Even if fetches succeeded, no data might exist for the semester
+                    throw IllegalStateException("No timetable data available for semester: $semester")
+                }
+
+                // --- Step 2: Structure the combined data into the backend's expected JSON format ---
+                // This helper function needs to convert TimeSlot objects back to the nested JSON dict structure
+                val requestBodyJson = mapUiSemesterDataToJsonStructure(semester, allSemesterSlots)
+                if (requestBodyJson.semesterData.isEmpty()) {
+                    // This might happen if mapUiSemesterDataToJsonStructure fails to map anything
+                    throw IllegalStateException("Failed to structure data into backend format for semester: $semester")
+                }
+                Log.d("ViewModel", "Structured data for backend request.")
+
+
+                // --- Step 3: Call the backend API ---
+                Log.d("ViewModel", "Calling backend API /generate_combined_timetable...")
+                val response = timetableApi.generateIndividualTimetables(requestBodyJson)
+
+                // --- Step 4: Handle the API Response ---
+                if (response.isSuccessful && response.body() != null) {
+                    val responseBody = response.body()!!
+                    Log.i("ViewModel", "Backend API call successful: ${responseBody.message}. Status: ${responseBody.status}")
+
+                    // Extract the PDF URL for the *specific* requested semester
+                    // The response 'pdf_details' maps semester name to its upload result
+                    val semesterPdfDetails = responseBody.pdfDetails?.get(semester)
+                    pdfUrl = semesterPdfDetails?.pdfUrl
+                    val uploadStatus = semesterPdfDetails?.pdfUploadStatus
+
+                    if (!pdfUrl.isNullOrBlank() && uploadStatus == "success") {
+                        success = true
+                        message = "$semester Timetable PDF generated & uploaded. Opening in browser..."
+                        // 5. Emit event to open URL if successful
+                        _uiEvents.emit(TimetableUiEvent.OpenUrl(pdfUrl))
+                        Log.i("ViewModel", "Emitted OpenUrl event with URL: $pdfUrl")
+
+                    } else if (uploadStatus == "skipped_pdf_failed" || uploadStatus == "failed") {
+                        // Generation or upload failed on backend for this semester
+                        message = "$semester Timetable PDF processing failed on server."
+                        Log.e("ViewModel", "Backend upload/generation failed for $semester. Details: $semesterPdfDetails")
+                        success = false // API call was successful, but the *process* on backend failed
+
+                    } else if (uploadStatus == "skipped_client_error" || uploadStatus == "skipped_library_missing") {
+                        message = "$semester PDF generation skipped on server due to config/client issue."
+                        Log.w("ViewModel", "Backend upload skipped for $semester. Details: $semesterPdfDetails")
+                        success = false // API call was successful, but the *process* on backend was skipped
+
+                    } else {
+                        // Unexpected details or missing URL/status for the specific semester
+                        message = "Backend processed request, but details for $semester PDF were incomplete."
+                        Log.w("ViewModel", "Unexpected PDF details for $semester: $semesterPdfDetails")
+                        success = false
+                    }
+
+                } else {
+                    // API call itself was not successful (e.g., 400, 500 status)
+                    val errorBody = response.errorBody()?.string()
+                    // Attempt to parse the error response body if it's JSON (using Gson)
+                    val backendErrorMsg = try {
+                        Gson().fromJson(errorBody, GeneratePdfResponse::class.java)?.message
+                    } catch (e: Exception) { null }
+                    val httpErrorMsg = "Backend Error ${response.code()}: ${response.message()}"
+                    message = backendErrorMsg ?: httpErrorMsg // Prefer backend message if available
+                    Log.e("ViewModel", "Backend API call failed: $message. Raw error body: $errorBody")
+                    success = false // API call failed
+                }
+
+            } catch (e: Exception) {
+                // Catch exceptions during data fetching, data structuring, network call setup, etc.
+                Log.e("ViewModel", "Error during PDF download process for $semester: ${e.message}", e)
+                message = when (e) {
+                    is IOException -> "Network error. Please check your connection."
+                    is HttpException -> "Server error: ${e.code()}" // Although backend call exceptions are handled above
+                    is IllegalStateException -> e.message ?: "Data preparation error."
+                    else -> "An unexpected error occurred: ${e.localizedMessage ?: "Unknown error"}"
+                }
+                success = false
+            } finally {
+                _uiState.update { it.copy(isDownloadingFile = false) } // Stop process indicator
+
+                // Show an overlay message based on the outcome
+                // Message about opening browser is shown immediately on emitting event
+                if (!success || pdfUrl.isNullOrBlank()) {
+                    // Only show a message if there was a failure or no URL was obtained
+                    showOverlayMessage(message, Color.Red, Color.White)
+                } else {
+                    // If successful and URL is obtained, the OpenUrl event handler shows the message
+                    // We can show a brief message here confirming the process finished before browser opens
+                    // showOverlayMessage("Process completed.", Color.Gray, Color.White) // Optional: subtle message
+                }
+            }
+        }
+    }
+
+    // --- Helper to get ALL timetable data for a given semester from the cache ---
+    private suspend fun getTimetableDataForSemester(semester: String): List<TimeSlot> = withContext(Dispatchers.Default) { // Use Default for light background work
+        val allSemesterSlots = mutableListOf<TimeSlot>()
+        val daysToFetch = WeekdayTab.values() // Assuming Mon-Sat
+
+        val fetchJobs = daysToFetch.map { day ->
+            async { // Use async for parallel fetching
+                val cacheKey = Pair(semester, day)
+                // Check cache first
+                val cachedDayData = timetableDataCache[cacheKey]
+                if (cachedDayData != null) {
+                    Log.v("FetchAllSemData", "Cache hit for $semester / $day")
+                    cachedDayData
+                } else {
+                    // Cache miss, fetch from API
+                    Log.v("FetchAllSemData", "Cache miss for $semester / $day. Fetching...")
+                    try {
+                        val apiSemesterString = mapUiSemesterToApiString(semester) ?: throw IllegalStateException("Invalid semester")
+                        val apiDayString = mapWeekdayTabToApiString(day)
+                        val apiSlots = timetableApi.getTimetableForDay(apiSemesterString, apiDayString) // Network call
+                        Log.v("FetchAllSemData", "Fetched ${apiSlots.size} slots for $semester / $day")
+
+                        // Map and merge results (can be heavy, ideally done outside IO)
+                        val mappedSlots = mapApiResponseToUiTimeSlots(apiSlots, semester, day)
+                        val mergedSlots = mergeWithStandardSlots(mappedSlots, day)
+                        val finalSlots = ensureFixedRecessSlot(mergedSlots.toMutableList(), semester, day)
+
+                        // Cache the result for this specific day/semester
+                        timetableDataCache[cacheKey] = finalSlots
+                        Log.v("FetchAllSemData", "Cached ${finalSlots.size} slots for $semester / $day")
+                        finalSlots
+
+                    } catch (e: Exception) {
+                        Log.e("FetchAllSemData", "Failed to fetch/process data for $semester / $day: ${e.message}", e)
+                        emptyList<TimeSlot>() // Return empty list for this day on failure
+                    }
+                }
+            }
+        }
+
+        // Await all the asynchronous jobs and collect the results
+        val results = fetchJobs.awaitAll()
+        // Flatten the list of lists into a single list of all slots for the semester
+        allSemesterSlots.addAll(results.flatten())
+
+        Log.d("FetchAllSemData", "Completed fetching/collecting data for all days of $semester. Total slots: ${allSemesterSlots.size}")
+
+        return@withContext allSemesterSlots // Return the combined list
+    }
+
+
+
+
+    // --- Helper to map TimeSlot list for a semester to backend JSON structure ---
+    // This is the complex part that needs to match your backend's expected input JSON exactly.
+    private fun mapUiSemesterDataToJsonStructure(uiSemester: String, slots: List<TimeSlot>): GeneratePdfRequestCorrected {
+        val semesterDataMap = mutableMapOf<String, Map<String, Any>>() // The map to put inside "semester_data"
+        val daysMap = mutableMapOf<String, MutableMap<String, Any>>() // Day Name -> TimeSlot String -> Slot Data (dict)
+
+        // Group slots by day (WeekdayTab)
+        val slotsByDay = slots.groupBy { it.day }
+
+        // Process each day that has slots
+        slotsByDay.forEach { (uiDay, slotsForDay) -> // Iterate over days that actually have data
+            val dayName = mapWeekdayTabToApiString(uiDay) // Map UI day to backend string ("Monday", etc.)
+            val timeSlotsMap = mutableMapOf<String, Any>() // TimeSlot String -> Slot Data (dict)
+
+            // Group slots for the day by time slot string (e.g., "10:30-11:30")
+            val slotsByTime = slotsForDay.groupBy { "${it.startTime}-${it.endTime}" }
+
+            // Process each time slot within the day
+            slotsByTime.forEach { (timeSlotString, timeSlotEntries) ->
+                // timeSlotEntries should ideally have 1 or 2 entries for practicals
+                val firstEntry = timeSlotEntries.firstOrNull() ?: return@forEach // Should not be empty if grouped
+
+                // Skip empty slots unless they are Recess
+                if (firstEntry.course == null && firstEntry.id != RECESS_SLOT_ID) {
+                    return@forEach // Skip non-Recess empty slots
+                }
+
+                // Map the TimeSlot/Course data to the backend's expected structure
+                // The structure varies based on lecture type
+                when (val course = firstEntry.course) {
+                    is Course.Theory -> {
+                        // Backend expects {"batch": "All", "lecture_type": "Theory", "subject": "...", "professor": "...", "room": "..."}
+                        timeSlotsMap[timeSlotString] = mapOf(
+                            "batch" to "All",
+                            "lecture_type" to "Theory",
+                            "subject" to course.name,
+                            "professor" to course.professor
+                            // Include "room" if needed by backend PDF generator and available in your Course.Theory
+                            // "room" to course.location // Make sure location is in correct format
+                        )
+                    }
+                    is Course.Lab -> {
+                        // Backend expects {"batch1": {details}, "batch2": {details}}
+                        // OR maybe {"Batch1": {details}} if only one batch in the data?
+                        // Based on your JSON: {"Batch1":{...}, "Batch2":{...}} OR {"BatchX": {...}} if only one batch
+
+                        val batchDataMap = mutableMapOf<String, Map<String, String?>>()
+
+                        // Add Batch 1 details using its specific identifier
+                        batchDataMap[course.batch1BatchIdentifier] = mapOf(
+                            "lecture_type" to "Practical", // Assuming same for both batches
+                            "subject" to course.batch1Subject,
+                            "professor" to course.batch1Professor
+                            // Include "room" if needed
+                            // "room" to course.location // Assuming same room for both batches? Or different?
+                        )
+
+                        // If Batch 2 is distinct, add its details
+                        if (course.batch2BatchIdentifier != course.batch1BatchIdentifier) {
+                            batchDataMap[course.batch2BatchIdentifier] = mapOf(
+                                "lecture_type" to "Practical", // Assuming same for both batches
+                                "subject" to course.batch2Subject,
+                                "professor" to course.batch2Professor
+                                // "room" to course.location
+                            )
+                        }
+                        // If it was a single batch Lab originally, ensure its single batch identifier is used
+                        // This case handles where batch1 and batch2 identifiers are the same
+                        else {
+                            // If batch1BatchIdentifier is not "Batch1", "Batch2", or "All", and not already added
+                            if (!batchDataMap.containsKey(course.batch1BatchIdentifier) &&
+                                course.batch1BatchIdentifier != "All" &&
+                                course.batch1BatchIdentifier != "Batch1" && course.batch1BatchIdentifier != "Batch2") {
+                                batchDataMap[course.batch1BatchIdentifier] = mapOf(
+                                    "lecture_type" to "Practical",
+                                    "subject" to course.batch1Subject,
+                                    "professor" to course.batch1Professor
+                                )
+                            }
+                        }
+
+
+                        if (batchDataMap.isNotEmpty()) {
+                            timeSlotsMap[timeSlotString] = batchDataMap // Add the map of batches under the time slot key
+                        } else {
+                            Log.w("MapToJson", "Failed to map Lab details for $timeSlotString. No batch data generated.")
+                        }
+                    }
+                    // Handle Recess specifically
+                    null -> {
+                        if (firstEntry.id == RECESS_SLOT_ID) {
+                            // Add Recess with the structure the backend expects
+                            // Based on your JSON: {"batch": "All", "lecture_type": "Recess", "professor": "Recess", "subject": "Recess"}
+                            timeSlotsMap[timeSlotString] = mapOf(
+                                "batch" to "All",
+                                "lecture_type" to "Recess",
+                                "professor" to "Recess",
+                                "subject" to "Recess"
+                            )
+                        }
+                    }
+                    else -> {
+                        Log.w("MapToJson", "Unhandled Course type for $timeSlotString: ${course::class.java.name}")
+                    }
+                }
+            } // End slotsByTime loop
+
+            // Add day data if it has any populated slots (including Recess if mapped)
+            if (timeSlotsMap.isNotEmpty()) {
+                daysMap[dayName] = timeSlotsMap.toMutableMap() // Use map of maps for structure Day -> TimeSlot -> Data
+            }
+        } // End slotsByDay loop
+
+        // Wrap the days data in the "semester_data" structure
+        // Only include the specific semester requested
+        val finalSemesterData = if (daysMap.isNotEmpty()) {
+            mapOf(uiSemester to daysMap) // Map Semester Name to the Day -> Slot Map
+        } else {
+            emptyMap() // Return empty map if no days had data
+        }
+
+        return GeneratePdfRequestCorrected(semesterData = finalSemesterData)
+    }
+
+
+
+    // MODIFIED: Handler for selecting a semester - Gets URL and signals UI to open it
+    fun getAndOpenTimetablePdfUrl(semester: String) {
+        dismissDownloadSemesterDialog() // Close the dialog immediately
+
+        Log.d("ViewModel", "Attempting to get URL for timetable PDF for semester: $semester")
+        _uiState.update { it.copy(isDownloadingFile = true) } // Indicate process is starting (getting URL)
+
+        viewModelScope.launch {
+            var success = false
+            var message = ""
+            var pdfUrl: String? = null
+
+            try {
+                // Map the UI semester name (e.g., "Sem 1") to the filename format
+                val filename = mapUiSemesterToFilename(semester)
+                if (filename == null) {
+                    throw IllegalStateException("Could not map semester '$semester' to filename format.")
+                }
+                val storagePath = filename // The filename *is* the path relative to the bucket root
+
+                Log.d("ViewModel", "Attempting to get public URL for bucket '$TIMETABLE_BUCKET_NAME' path '$storagePath'")
+
+                // getting public URL is a local operation, no need for Dispatchers.IO
+                pdfUrl = SupabaseClient.storage.from(TIMETABLE_BUCKET_NAME).publicUrl(storagePath)
+
+                if (!pdfUrl.isNullOrBlank()) {
+                    success = true
+                    message = "Opening $semester Timetable PDF in browser..."
+                    Log.i("ViewModel", "Got public URL for $semester: $pdfUrl")
+                    // NEW: Emit an event to tell the UI to open this URL
+                    _uiEvents.emit(TimetableUiEvent.OpenUrl(pdfUrl))
+
+                } else {
+                    // Should ideally not happen with getPublicUrl unless path is invalid or client is misconfigured
+                    message = "Could not get a valid URL for $semester timetable."
+                    Log.w("ViewModel", message)
+                    success = false // Treat empty/blank URL as a failure
+                }
+
+            } catch (e: Exception) {
+                Log.e("ViewModel", "Failed to get URL or prepare for $semester: ${e.message}", e)
+                message = when (e) {
+                    // getPublicUrl itself is less likely to throw StorageException unless auth/config is off,
+                    // but keep the check in case. Network errors won't happen here.
+                    is Exception -> "Supabase Storage error preparing link: ${e.message}"
+                    is IllegalStateException -> e.message ?: "Data mapping error"
+                    else -> "Failed to prepare $semester timetable link: ${e.localizedMessage ?: "Unknown error"}"
+                }
+                success = false
+            } finally {
+                _uiState.update { it.copy(isDownloadingFile = false) } // Stop process indicator
+
+                // Show an overlay message regardless of success to confirm action
+                if (success) {
+                    showOverlayMessage(message, Color.Green, Color.Black) // Green for success (opening browser)
+                } else {
+                    // Use red for any error in getting the URL or mapping
+                    showOverlayMessage(message, Color.Red, Color.White)
+                }
+            }
+        }
+    }
+    private fun mapUiSemesterToFilename(uiSemester: String): String? {
+        // This must match the format used in your Python upload script exactly
+        // Python: f"timetable_{secure_filename(semester_name)}.pdf"
+        // Assuming secure_filename('Sem 1') becomes 'sem_1', 'Sem 2' becomes 'sem_2', etc.
+        return when (uiSemester) {
+            "Sem 1" -> "timetable_First.pdf"
+            "Sem 2" -> "timetable_Second.pdf"
+            "Sem 3" -> "timetable_Third.pdf"
+            "Sem 4" -> "timetable_Fourth.pdf"
+            "Sem 5" -> "timetable_Fifth.pdf"
+            "Sem 6" -> "timetable_Sixth.pdf"
+            "Sem 7" -> "timetable_Seventh.pdf"
+            "Sem 8" -> "timetable_Eighth.pdf"
+            // Add other semesters if needed
+            else -> {
+                Log.w("ViewModel", "Unknown UI semester for filename mapping: $uiSemester")
+                null // Return null if mapping is unknown
             }
         }
     }
@@ -540,7 +980,7 @@ class TimetableViewModel : ViewModel() {
     private fun clearCacheForSlot(slot: TimeSlot) { timetableDataCache.remove(Pair(_uiState.value.selectedSemester, slot.day)); Log.d("VM", "Cache cleared for ${_uiState.value.selectedSemester}/${slot.day}") }
 
     // --- Overlay Message Management (Keep as is) ---
-    private fun showOverlayMessage(text: String, backgroundColor: Color, textColor: Color) { /* ... same ... */ overlayDismissJob?.cancel(); val nm = TimetableOverlayMessage(text=text, backgroundColor=backgroundColor, textColor=textColor); _uiState.update { it.copy(overlayMessage = nm) }; overlayDismissJob = viewModelScope.launch { delay(3000L); if (_uiState.value.overlayMessage?.id == nm.id) _uiState.update { it.copy(overlayMessage = null) } } }
+    fun showOverlayMessage(text: String, backgroundColor: Color, textColor: Color) { /* ... same ... */ overlayDismissJob?.cancel(); val nm = TimetableOverlayMessage(text=text, backgroundColor=backgroundColor, textColor=textColor); _uiState.update { it.copy(overlayMessage = nm) }; overlayDismissJob = viewModelScope.launch { delay(3000L); if (_uiState.value.overlayMessage?.id == nm.id) _uiState.update { it.copy(overlayMessage = null) } } }
     fun dismissOverlayMessage() { /* ... same ... */ overlayDismissJob?.cancel(); _uiState.update { it.copy(overlayMessage = null) } }
 
     // --- Drag/Drop (Keep your existing swap logic) ---

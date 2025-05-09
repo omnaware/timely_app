@@ -7,7 +7,7 @@ import retrofit2.converter.gson.GsonConverterFactory
 import java.util.concurrent.TimeUnit
 
 object RetrofitInstance {
-    private const val BASE_URL = "http://192.168.174.27:5000/" // Flask local IP
+    private const val BASE_URL = "http://192.168.182.27:5000/" // Flask local IP
 
     private val loggingInterceptor = HttpLoggingInterceptor().apply {
         // Use Level.BASIC or Level.NONE for production

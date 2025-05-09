@@ -1,6 +1,8 @@
 package com.lonecode.data
 
 import com.lonecode.data.models.AddSlotResponse
+import com.lonecode.data.models.GeneratePdfRequestCorrected
+import com.lonecode.data.models.GeneratePdfResponse
 import com.lonecode.data.models.ProfessorModel
 import com.lonecode.data.models.SubjectApiResponse
 import com.lonecode.data.models.auth.SignUpRequest
@@ -97,4 +99,9 @@ interface TimetableApi {
     suspend fun publishTimetable(
         @Body requestBody: RequestBody // Change parameter type to RequestBody
     ): Response<PublishTimetableResponse>
+
+    @POST("/timetable/generate_combined_timetable") // <-- Use the exact backend route path
+    suspend fun generateIndividualTimetables(
+        @Body requestBody: GeneratePdfRequestCorrected // <-- Send the request body model
+    ): Response<GeneratePdfResponse>
 }

@@ -1,38 +1,40 @@
 package com.lonecode.timetablecard // Ensure correct package
 
+// --- Placeholder / Utility Imports (Ensure these exist) ---
+// import com.lonecode.alert.DismissibleMessageCard // Your message card - PROVIDE IMPLEMENTATION
+// NEW Import for the Download Semester Dialog
+// Ensure your utility imports are correct
+
+import android.content.Intent
+import android.net.Uri
 import android.util.Log
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.clickable // Keep if DismissibleMessageCard uses it
-import androidx.compose.foundation.layout.* // Keep basic layout imports
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.material.icons.Icons // Keep if DismissibleMessageCard uses it
-import androidx.compose.material.icons.filled.Close // Keep if DismissibleMessageCard uses it
-import androidx.compose.material3.* // Keep Material 3 imports
+import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color // Import Color if DismissibleMessageCard uses it
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.timetable.TimetableScreen // Import inner screen
+import com.example.timetable.TimetableScreen
 import com.lonecode.alert.AddEditClassDialog
 import com.lonecode.alert.DismissibleMessageCard
-import com.lonecode.home.WeekdayTab // Import WeekdayTab
 import com.lonecode.timetablecard.dialogs.RemoveClassDialog
-// --- Placeholder / Utility Imports (Ensure these exist) ---
-// import com.lonecode.alert.DismissibleMessageCard // Your message card - PROVIDE IMPLEMENTATION
-import com.lonecode.utils.DateUtils // Your date utility - PROVIDE IMPLEMENTATION
+import com.lonecode.utils.DateUtils
 import kotlinx.coroutines.launch
+import androidx.compose.ui.platform.LocalContext
 
 // Use OptIn if TimetableHeader or other components require it
 @OptIn(ExperimentalMaterial3Api::class)
@@ -47,6 +49,8 @@ fun TimetableScreenMain(
         pageCount = { uiState.availableDays.size }
     )
     val coroutineScope = rememberCoroutineScope()
+    val context = LocalContext.current
+
     val addMsgBgColor = MaterialTheme.colorScheme.secondaryContainer
     val addMsgTextColor = MaterialTheme.colorScheme.onSecondaryContainer
     val editMsgBgColor = MaterialTheme.colorScheme.tertiaryContainer
@@ -57,6 +61,13 @@ fun TimetableScreenMain(
     val dropMsgTextColor = MaterialTheme.colorScheme.onPrimaryContainer
     val errorMsgBgColor = MaterialTheme.colorScheme.errorContainer
     val errorMsgTextColor = MaterialTheme.colorScheme.onErrorContainer
+    val downloadSuccessBg = Color.Green.copy(alpha = 0.2f) // Example
+    val downloadSuccessText = Color.Black // Example
+    val downloadErrorBg = Color.Red.copy(alpha = 0.2f) // Example
+    val downloadErrorText = Color.White // Example
+    val downloadNotFoundBg = Color(0xFFFFA726).copy(alpha = 0.2f) // Orange
+    val downloadNotFoundText = Color.Black
+
     // Sync Pager -> ViewModel
     LaunchedEffect(pagerState.currentPage, pagerState.isScrollInProgress) {
         if (!pagerState.isScrollInProgress) {
@@ -78,6 +89,25 @@ fun TimetableScreenMain(
             }
         }
     }
+    LaunchedEffect(timetableViewModel.uiEvents) {
+        timetableViewModel.uiEvents.collect { event ->
+            when (event) {
+                is TimetableUiEvent.OpenUrl -> {
+                    try {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(event.url))
+                        context.startActivity(intent)
+                        Log.d("TimetableScreenMain", "Opened URL in browser: ${event.url}")
+                    } catch (e: Exception) {
+                        Log.e("TimetableScreenMain", "Failed to open URL in browser: ${e.message}", e)
+                        // Optionally show an error message if browser cannot be opened
+                        timetableViewModel.showOverlayMessage("Could not open browser.", errorMsgBgColor, errorMsgTextColor)
+                    }
+                }
+                // Handle other event types here if you add them
+            }
+        }
+    }
+
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -91,7 +121,7 @@ fun TimetableScreenMain(
                 onPreviousClick = timetableViewModel::selectPreviousSemester,
                 onNextClick = timetableViewModel::selectNextSemester,
                 onDaySelected = timetableViewModel::selectDay,
-                onUploadClick = { /* TODO */ }
+                onUploadClick = timetableViewModel::onDownloadClick
             )
             Spacer(modifier = Modifier.height(8.dp))
 
@@ -149,6 +179,12 @@ fun TimetableScreenMain(
             onConfirm = timetableViewModel::confirmDeleteSlot, // Connect ViewModel function
             onDismiss = timetableViewModel::dismissDeleteDialog // Connect ViewModel function
             // Optional: Pass uiState.isDeletingSlot to show loading in dialog
+        )
+        DownloadTimetableDialog( // Or whatever the Composable is named
+            showDialog = uiState.showDownloadSemesterDialog,
+            semesters = uiState.semesters,
+            onSemesterSelected = timetableViewModel::onSemesterSelectedForDownload, // <-- Use the new function name
+            onDismiss = timetableViewModel::dismissDownloadSemesterDialog
         )
 
         // --- Overlay Message ---

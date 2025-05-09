@@ -8,6 +8,8 @@ import io.github.jan.supabase.auth.status.SessionSource
 import io.github.jan.supabase.createSupabaseClient
 import io.github.jan.supabase.postgrest.Postgrest
 import io.github.jan.supabase.postgrest.postgrest
+import io.github.jan.supabase.storage.Storage
+import io.github.jan.supabase.storage.storage
 
 
 object SupabaseClient {
@@ -24,11 +26,13 @@ object SupabaseClient {
             alwaysAutoRefresh = true
         }
         install(Postgrest)
+        install(Storage)
     }
 
 
     val auth = client.auth
     val database = client.postgrest
+    val storage = client.storage
 
 
 }

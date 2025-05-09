@@ -9,6 +9,13 @@ import com.lonecode.data.models.Subject // Assuming you have this model
 import com.lonecode.home.WeekdayTab
 import com.lonecode.utils.DateUtils
 
+
+
+sealed class TimetableUiEvent {
+    data class OpenUrl(val url: String) : TimetableUiEvent()
+    // Add other events here if needed, e.g., ShowToast, ShowSnackbar
+}
+
 // --- Data class to hold information about the target slot for the dialog ---
 data class DialogTargetInfo(
     val timeSlot: TimeSlot, // The original UI TimeSlot (contains time, day etc.)
@@ -66,7 +73,10 @@ data class TimetableUiState(
 
     val showDeleteConfirmationDialog: Boolean = false,
     val slotToDelete: TimeSlot? = null, // Slot marked for potential deletion
-    val isDeletingSlot: Boolean = false // Loading indicator for delete action (optional)
+    val isDeletingSlot: Boolean = false, // Loading indicator for delete action (optional)
+
+    val showDownloadSemesterDialog: Boolean = false,
+    val isDownloadingFile: Boolean = false // Indicates if file download is in progress
 
 ) {
     val selectedSemester: String
