@@ -9,11 +9,13 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.lonecode.dashboard.DashboardScreen
+import com.lonecode.data.repository.ProfileRepositryImpl
 import com.lonecode.notification.NotificationScreen
 import com.lonecode.profile.ProfileScreen
 import com.lonecode.timetablecard.TimetableHostScreen
 import com.lonecode.timetablecard.TimetableScreenMain
 import com.lonecode.utils.SharedPrefsManager
+import kotlinx.coroutines.coroutineScope
 
 @Composable
 fun HomeNavGraph(
@@ -23,6 +25,7 @@ fun HomeNavGraph(
 ){
     val isProfessor = if (sharedPrefs.getRole() == "Professor") true else false
     val innerNavController = rememberNavController()
+    val profileRepositryImpl = ProfileRepositryImpl()
 
     Scaffold(
         bottomBar = {
@@ -35,7 +38,8 @@ fun HomeNavGraph(
             modifier = Modifier.padding(padding)
         ) {
             composable(Screen.Dashboard.route) {
-                DashboardScreen(navController = mainNavController)
+
+                DashboardScreen( navController = mainNavController)
             }
             composable(Screen.Timetable.route) {
                 TimetableScreenMain(modifier = Modifier)

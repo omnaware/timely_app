@@ -1,6 +1,7 @@
 package com.lonecode.timetablecard
 
 data class TimetableSlot(
+//    val id: Int,
     val startTime: String,
     val endTime: String,
     val lectureType: String = "Lecture",

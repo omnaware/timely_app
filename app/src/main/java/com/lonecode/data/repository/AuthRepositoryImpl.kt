@@ -1,18 +1,26 @@
 package com.lonecode.data.repository
 
+import android.content.ContentValues.TAG
 import android.util.Log
+import androidx.compose.ui.platform.LocalContext
+import com.google.firebase.messaging.FirebaseMessaging
+import com.lonecode.MyFirebaseMessagingService
 import com.lonecode.data.SupabaseClient
 import com.lonecode.data.models.Professor
 import com.lonecode.data.models.ProfessorModel
 import com.lonecode.data.models.Student
 import com.lonecode.data.models.UserData
+import com.lonecode.utils.SharedPrefsManager
 import io.github.jan.supabase.auth.providers.builtin.Email
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
 class AuthRepositoryImpl : AuthRepository {
     private val auth = SupabaseClient.auth
     private val db = SupabaseClient.database
+    private val firebaseMessaging: FirebaseMessaging = FirebaseMessaging.getInstance()
+
 
     override suspend fun signIn(input: String, password: String, role: String): Result<UserData> {
         return try {
@@ -58,6 +66,47 @@ class AuthRepositoryImpl : AuthRepository {
         auth.signOut()
     }
 
+    suspend fun unsubscribeFromFcmTopics(previousRole: String?, previousSem: String?) {
+        Log.d(TAG, "Attempting to unsubscribe from FCM topics...")
+
+        try {
+            // Unsubscribe from semester-specific topic ONLY IF user was a student with a semester
+            if ("Student".equals(previousRole, ignoreCase = true) && !previousSem.isNullOrBlank()) {
+                val semesterTopic = "${MyFirebaseMessagingService.SEMESTER_TOPIC_PREFIX}$previousSem"
+                Log.d(TAG, "Unsubscribing from semester topic: $semesterTopic")
+                // Use withContext(Dispatchers.IO) for network operations
+                withContext(Dispatchers.IO) {
+                    firebaseMessaging.unsubscribeFromTopic(semesterTopic).await()
+                }
+                Log.d(TAG, "Successfully unsubscribed from $semesterTopic")
+            } else {
+                Log.d(TAG, "User was not a student or had no semester, skipping semester topic unsubscription.")
+            }
+
+            // Decide if you need to unsubscribe from BROADCAST and SYSTEM.
+            // Based on your MyFirebaseMessagingService.subscribeToTopics, it seems
+            // these are for ALL users (even logged out), so we don't unsubscribe them here.
+            // If they *should* only be for logged-in users, uncomment the lines below:
+            /*
+            Log.d(TAG, "Unsubscribing from general topics (assuming they are for logged-in users only)...")
+             withContext(Dispatchers.IO) {
+                firebaseMessaging.unsubscribeFromTopic(MyFirebaseMessagingService.BROADCAST_TOPIC).await()
+             }
+            Log.d(TAG, "Successfully unsubscribed from ${MyFirebaseMessagingService.BROADCAST_TOPIC}")
+
+            withContext(Dispatchers.IO) {
+                 firebaseMessaging.unsubscribeFromTopic(MyFirebaseMessagingService.SYSTEM_TOPIC).await()
+            }
+            Log.d(TAG, "Successfully unsubscribed from ${MyFirebaseMessagingService.SYSTEM_TOPIC}")
+            */
+
+            Log.d(TAG, "FCM topic unsubscription process completed.")
+
+        } catch (e: Exception) {
+            // Log errors
+            Log.e(TAG, "Error during FCM topic unsubscription:", e)
+        }
+    }
 
     //    helper function to check if the input is an abc id
     private fun isID(input: String): Boolean {

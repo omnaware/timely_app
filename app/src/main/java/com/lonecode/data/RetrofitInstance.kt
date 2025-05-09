@@ -7,7 +7,7 @@ import retrofit2.converter.gson.GsonConverterFactory
 import java.util.concurrent.TimeUnit
 
 object RetrofitInstance {
-    private const val BASE_URL = "http://192.168.8.27:5000/" // Flask local IP
+    private const val BASE_URL = "http://192.168.174.27:5000/" // Flask local IP
 
     private val loggingInterceptor = HttpLoggingInterceptor().apply {
         // Use Level.BASIC or Level.NONE for production
@@ -18,7 +18,7 @@ object RetrofitInstance {
         .addInterceptor(loggingInterceptor)
         // --- Increase Timeouts ---
         .connectTimeout(30, TimeUnit.SECONDS)    // Time to establish connection (default is 10s)
-        .readTimeout(120, TimeUnit.SECONDS)   // *** Time waiting for data AFTER connection (Increase significantly - e.g., 2 minutes) ***
+        .readTimeout(180, TimeUnit.SECONDS)   // *** Time waiting for data AFTER connection (Increase significantly - e.g., 2 minutes) ***
         .writeTimeout(60, TimeUnit.SECONDS)   // Time waiting to send data (Increase if sending large files/requests)
         // -------------------------
         .build()

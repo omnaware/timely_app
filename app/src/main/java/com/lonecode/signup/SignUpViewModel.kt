@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import com.lonecode.data.RetrofitInstance
 import com.lonecode.data.models.auth.SignUpRequest
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import retrofit2.HttpException
 import java.io.IOException
 
@@ -134,21 +135,17 @@ class SignUpViewModel : ViewModel() {
         _state.value = current.copy(isLoading = true, errorMessage = null)
         viewModelScope.launch {
             try {
-                // Build the request based on the role
                 val request = SignUpRequest(
                     name = current.name.trim(),
                     email = current.email.trim(),
-                    password = current.password, // Assuming password doesn't need trimming
-                    role = current.role.lowercase(), // Send lowercase role
+                    password = current.password,
+                    role = current.role.lowercase(),
                     department = current.department.trim(),
                     profilePicUrl = current.profilePicUrl.trim().takeIf { it.isNotBlank() },
-
-                    // Conditional fields
                     abcId = if (current.role == UserRoles.STUDENT) current.abcId.trim() else null,
                     rollNo = if (current.role == UserRoles.STUDENT) current.rollNo.trim() else null,
                     semester = if (current.role == UserRoles.STUDENT) semesterInt else null,
-
-                    facId = if (current.role == UserRoles.PROFESSOR) current.facId.trim() else null,
+//                    facId = if (current.role == UserRoles.PROFESSOR) current.facId.trim() else null,
                     contactNo = if (current.role == UserRoles.PROFESSOR) current.contactNo.trim() else null,
                     experience = if (current.role == UserRoles.PROFESSOR) experienceInt else null
                 )
@@ -156,43 +153,27 @@ class SignUpViewModel : ViewModel() {
                 Log.d("SignUpViewModel", "Signup Request: $request")
                 val response = authApi.signup(request)
 
-                // Assuming your API returns success/failure within the response body
-                // Adjust this based on how your RetrofitInstance/API call is set up
-                // If authApi.signup throws HttpException on failure, the catch block handles it.
-                // If it returns a custom Result/Response wrapper, handle success/failure here.
-
-                // Example: If authApi.signup returns the SignUpResponse directly on success
-                // and throws HttpException on network/server errors (like 4xx, 5xx)
-//                if (response.error == null) { // Check for logical errors returned by the API
-//                    Log.d("Signup", "Success: ${response.message}")
-//                    _state.value = _state.value.copy(
-//                        isLoading = false,
-//                        signupSuccess = true
-//                    )
-//                } else {
-//                    Log.e("Signup", "API Error: ${response.error}")
-//                    _state.value = _state.value.copy(
-//                        isLoading = false,
-//                        errorMessage = response.error, // Show backend error message
-//                        signupSuccess = false
-//                    )
-//                }
-
-                // ---- Alternative Handling (if using a Result wrapper like Kotlin's Result) ----
-
                 response.onSuccess { successResponse ->
-                    Log.d("Signup", "Success: ${successResponse.message}")
+                    Log.d("Signup", "Success: true")
                     _state.value = _state.value.copy(
                         isLoading = false,
                         signupSuccess = true
                     )
                 }.onFailure { throwable ->
-                    Log.e("Signup", "Failure: ${throwable.message}")
                     val message = when (throwable) {
-                        is HttpException -> "Server error (${throwable.code()}). Check details."
+                        is HttpException -> {
+                            val errorBody = throwable.response()?.errorBody()?.string()
+                            val errorMessage = try {
+                                JSONObject(errorBody ?: "").optString("error")
+                            } catch (e: Exception) {
+                                null
+                            }
+                            errorMessage ?: "Server error (${throwable.code()})"
+                        }
                         is IOException -> "Network error. Please check connection."
                         else -> throwable.message ?: "An unexpected error occurred."
                     }
+
                     _state.value = _state.value.copy(
                         isLoading = false,
                         errorMessage = message,
@@ -200,13 +181,20 @@ class SignUpViewModel : ViewModel() {
                     )
                 }
 
-
             } catch (e: Exception) {
                 Log.e("SignUpViewModel", "Signup Exception: ${e.message}", e)
                 val message = when (e) {
-                    is HttpException -> "Server error (${e.code()}). Please try again." // More user-friendly
+                    is HttpException -> {
+                        val errorBody = e.response()?.errorBody()?.string()
+                        val errorMessage = try {
+                            JSONObject(errorBody ?: "").optString("error")
+                        } catch (ex: Exception) {
+                            null
+                        }
+                        errorMessage ?: "Server error (${e.code()})"
+                    }
                     is IOException -> "Network error. Please check your connection."
-                    else -> "An unexpected error occurred. Please try again." // Generic fallback
+                    else -> "An unexpected error occurred. Please try again."
                 }
                 _state.value = _state.value.copy(
                     isLoading = false,
@@ -215,6 +203,7 @@ class SignUpViewModel : ViewModel() {
                 )
             }
         }
+
     }
 
     // --- Validation Helpers ---
@@ -250,8 +239,8 @@ class SignUpViewModel : ViewModel() {
             }
 
             UserRoles.PROFESSOR -> {
-                if (state.facId.isBlank()) return "Faculty ID cannot be empty"
-                if (!facultyIdRegex.matches(state.facId)) return "Faculty ID must start with 'FAC'"
+//                if (state.facId.isBlank()) return "Faculty ID cannot be empty"
+//                if (!facultyIdRegex.matches(state.facId)) return "Faculty ID must start with 'FAC'"
                 if (state.contactNo.isBlank()) return "Contact No. cannot be empty"
                 if (!phoneRegex.matches(state.contactNo)) return "Invalid Contact No. format"
                 if (state.experience.isBlank()) return "Experience (years) cannot be empty"

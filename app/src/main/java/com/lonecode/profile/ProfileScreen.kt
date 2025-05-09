@@ -56,12 +56,12 @@ fun ReadOnlyProfileScreen(
         is UserProfile.Student -> userProfile.abcId
         is UserProfile.Professor -> userProfile.facultyId
     }
-    val year_or_exp = when(userProfile){
-        is UserProfile.Student -> userProfile.year
+    val sem_or_exp = when(userProfile){
+        is UserProfile.Student -> userProfile.sem
         is UserProfile.Professor -> userProfile.experiance
     }
     val label1 = when(userProfile){
-        is UserProfile.Student -> "Year"
+        is UserProfile.Student -> "Sem"
         is UserProfile.Professor -> "Experiance"
     }
     Column(
@@ -96,7 +96,7 @@ fun ReadOnlyProfileScreen(
                 Spacer(modifier = Modifier.height(6.dp))
                 InfoItem(icon = Icons.Default.Info, label = label, value = id)
                 Spacer(modifier = Modifier.height(6.dp))
-                InfoItem(icon = Icons.Default.Info, label = label1, value = year_or_exp)
+                InfoItem(icon = Icons.Default.Info, label = label1, value = sem_or_exp)
 
                 Spacer(modifier = Modifier.height(16.dp))
 

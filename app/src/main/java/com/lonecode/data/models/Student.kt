@@ -11,7 +11,7 @@ data class Student(
     val abc_id: String,
     val email: String,
     val password: String,
-    val contact_no: String,
+    val contact_no: String?,
     val role: String = "student",
     val rollno: String
 )

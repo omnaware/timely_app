@@ -34,8 +34,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.lonecode.R
 
 @Composable
 fun SemesterUploadItem(
@@ -65,7 +67,7 @@ fun SemesterUploadItem(
                         if (itemState.status == UploadStatus.ERROR) {
                             Icon(Icons.Default.Clear, "Error", Modifier.size(20.dp), tint = statusColor); Spacer(Modifier.width(4.dp))
                         }
-                        Icon(Icons.Default.KeyboardArrowUp, "Upload", Modifier.size(20.dp), tint = if (isActionable) statusColor else contentColor)
+                        Icon(painter = painterResource(R.drawable.ic_file_upload), "Upload", Modifier.size(20.dp), tint = if (isActionable) statusColor else contentColor)
                         Spacer(Modifier.width(6.dp))
                         Text(if (itemState.fileName != null && isActionable) "Change File" else "Upload PDF/Image", color = if (isActionable) statusColor else contentColor)
                     }

@@ -6,22 +6,29 @@ import com.lonecode.data.models.SubjectApiResponse
 import com.lonecode.data.models.auth.SignUpRequest
 import com.lonecode.data.models.auth.SignUpResponse
 import com.lonecode.data.models.notification.NotificationDto
+import com.lonecode.data.models.timetable.PublishTimetableResponse
 import com.lonecode.data.models.timetable.Slot
+import com.lonecode.data.models.timetable.SwapRequest
+import com.lonecode.data.models.timetable.SwapResponse
 import com.lonecode.data.models.upload.GenerateTimetableRequest
 import com.lonecode.data.models.upload.GenerateTimetableResponse
 import com.lonecode.data.models.upload.UploadResponse
 import com.lonecode.notification.MsgData
 import com.lonecode.notification.NotificationRequest
 import com.lonecode.notification.NotificationResponse
+import kotlinx.serialization.json.JsonObject
 import okhttp3.MultipartBody
 import okhttp3.RequestBody
 import retrofit2.Response
 import retrofit2.http.Body
+import retrofit2.http.DELETE
 import retrofit2.http.GET
+import retrofit2.http.Headers
 import retrofit2.http.Multipart
 import retrofit2.http.POST
 import retrofit2.http.PUT
 import retrofit2.http.Part
+import retrofit2.http.Path
 import retrofit2.http.Query
 
 interface TimetableApi {
@@ -66,7 +73,7 @@ interface TimetableApi {
 
 //    for  uploading the files to get the ai-generated timetables
     @Multipart
-    @POST("test/upload") // Match your Flask blueprint route: /test/upload
+    @POST("test/extract_ltp") // Match your Flask blueprint route: /test/upload
     suspend fun uploadFiles(
     @Part("sem") semesterType: RequestBody, // "even" or "odd"
     @Part files: List<MultipartBody.Part> // List of file parts
@@ -76,4 +83,18 @@ interface TimetableApi {
     suspend fun generateTimetable(
         @Body request: GenerateTimetableRequest // Send request object in the body
     ): Response<GenerateTimetableResponse>
+
+    @POST("timetable/swap-time-slots")
+    suspend fun swapTimetableSlots(
+        @Body swapPayload: SwapRequest
+    ): Response<SwapResponse>
+
+    @DELETE("notification/{id}")
+    suspend fun deleteNotificationById(@Path("id") notificationId: String): Response<Unit>
+
+    @Headers("Content-Type: application/json") // Important for RequestBody
+    @POST("timetable/insert-timetable")
+    suspend fun publishTimetable(
+        @Body requestBody: RequestBody // Change parameter type to RequestBody
+    ): Response<PublishTimetableResponse>
 }

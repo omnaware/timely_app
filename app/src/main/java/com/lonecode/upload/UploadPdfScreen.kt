@@ -15,6 +15,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.google.gson.Gson
+import com.lonecode.data.models.upload.SubjectLtpData
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -122,25 +123,27 @@ fun UploadScreen(
                         onClick = {
                             if (ltpDataMapForNav != null) {
                                 // --- Construct Prompt (Refine as needed) ---
+                                val ltpMapToSend: Map<String, List<SubjectLtpData>> = ltpDataMapForNav.associate { semesterData ->
+
+                                    semesterData.semester to semesterData.subjects // Key: semester name, Value: list of subjects
+                                }
                                 val type = uiState.selectedSemesterType ?: "Selected"
-                                val sems = ltpDataMapForNav.keys.joinToString(" & Sem ")
-                                val prompt = "Generate a ${type} timetable for ${sems}.\n" +
-                                        "Just give the json output, strictly following the provided JSON structure and constraints.\n" +
-                                        "Also mention lecture_type (Theory or Practical).\n" +
-                                        "Also add a fixed recess slot for each day from 13:30 to 14:00 (lecture_type: Recess, professor: Recess, batch: All).\n" +
-                                        "Keep each lecture/theory slot exactly 1 hour long.\n" +
-                                        "Use two consecutive 1-hour slots for practical labs (total 2 hours).\n" +
-                                        "If a semester included in the request is \"Eighth\", schedule only a half day (e.g., slots before the 13:30 recess) and ensure even its practicals are only 1 hour long slots.\n" +
-                                        "For practical slots, schedule two batches (Batch1, Batch2) in parallel within their respective hour(s).\n" +
-                                        "Semesters less than 7 must have a 2-hour practical session (two consecutive 1hr slots) scheduled each day, excluding Friday and Saturday.\n" +
-                                        "Strictly use 24-hour format time (e.g., 14:00).\n" +
-                                        "Use the provided LTP data for subject details, L-T-P hours, and categories to determine scheduling constraints." // Your detailed prompt
+                                val sems = ltpMapToSend.keys.joinToString(" & Sem ")
+                                val prompt = """Generate a ${type} sem timetable for ${sems} timetable just give the json and validation report in output noting else and follow strict json structure, also mention lecture_type (Theory or Practical)  alos pls also add a fixed recess slot for each day 13:30-14:00 (but lec type Recess,and in professor Recess and batch All)  and pl keep each slot 1 hr only if practical use two consecutive slots  (if sem is 8th even then only two slots of or only half day clg each day and keep the slots 1hr if practical then alos one hr so it is easy to store in database ) pls follow the elective mapping table to map the elective** subjects with direct subject name its strict to follow all the rules constraints and use the mappings provided to you pls use only one hr slots if lab then use two consecutive 1 hr slots for practical there will be two batches batch 1 and batch 2 means in one hr these both batches will run in parallel for diffrent subjects and instructors & of this type there will be two slots. 
+                                    semesters < 7 should have a practical of 2hr every day as said of 1 hr each consecutive each day expect friday and saturday and follow 24hr time format 
+                                also keep in mind that there will be two hrs practical slot each day except(Fri and Sat) (occupy two consecutive time slots so total will be two hrs) and also apply proper elective subject mapping and professor mapping ensure all the constraints applied
+                                lecture -> 1 hour Practical-> 2 hour (two consecutive timelsots wiht each slot having(two batches Batch1(subject 1) and Batch 2(subject2) same for second slot))
+                                and for (Open Elective I subject use professor as TBD) also make the elective subject mapping as per given dont jsut give names like Elective II use names given in mapping """
                                 Log.d("UploadScreen", "Prompt for generation: ${prompt.take(500)}...")
                                 // ----------------------------------------
 
-                                // --- Serialize Map to JSON String ---
-                                val ltpJsonString = try { Gson().toJson(ltpDataMapForNav) } catch (e: Exception) { null }
-                                // ---------------------------------
+                                val ltpJsonString = try {
+                                    // Serialize the MAP, not the original LIST
+                                    Gson().toJson(ltpMapToSend)
+                                } catch (e: Exception) {
+                                    Log.e("UploadScreen", "Failed to serialize transformed LTP Map", e)
+                                    null
+                                }
 
                                 if (ltpJsonString != null) {
                                     onGenerateTimetable(prompt, ltpJsonString) // Trigger navigation

@@ -29,7 +29,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import com.lonecode.data.repository.AuthRepositoryImpl
 import com.lonecode.utils.SharedPrefsManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 
 @Composable
@@ -114,7 +116,7 @@ fun ProfileScreen(
                             onCancelClick = { profileViewModel.cancelEditing() },
                             onSaveChanges = {profileViewModel.saveChanges()},
                             onNameChange = {profileViewModel.updateName(it)},
-                            onEmailChange = {profileViewModel.updateEmail(it)},
+                            onEmailChange = { },
                             onDepartmentChange = {profileViewModel.updateDepartment(it)},
                             onPhoneChange = { profileViewModel.updatePhone(it)},
                             onYearorExpChange = {profileViewModel.updateYearorExp(it)},
@@ -138,9 +140,14 @@ fun ProfileScreen(
                 onClick ={
                     coroutineScope.launch {
                         authRepositoryImpl.logout()
+                        val currentUserRole = pref.getRole()
+                        val currentUserSem = pref.getSem()
+                        val currentUserId = pref.getUserId()
                         pref.clearSession()
                         Log.d("LogoutCheck", "isLoggedIn = ${pref.isLoggedIn()}")
-
+                        withContext(Dispatchers.IO) {
+                            authRepositoryImpl.unsubscribeFromFcmTopics(currentUserRole, currentUserSem)
+                        }
                         mainNavController.navigate("login") {
                             popUpTo("home") { inclusive = true }
                             launchSingleTop = true

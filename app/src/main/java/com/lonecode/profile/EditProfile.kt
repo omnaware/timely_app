@@ -67,7 +67,7 @@ fun EditableProfileCard(
         is UserProfile.Professor -> "Experience"
     }
     val year_exp = when(userData){
-        is UserProfile.Student -> userData.year
+        is UserProfile.Student -> userData.sem
         is UserProfile.Professor -> userData.experiance
     }
     Card (
@@ -95,7 +95,7 @@ fun EditableProfileCard(
                             onNameChange(it)
                         })
                         EditableTextField("Email", userData.email) {
-                            onEmailChange(it)
+//                            onEmailChange(it)
                         }
                         EditableTextField("Phone Number", userData.phoneNumber) {
                            onPhoneChange(it)

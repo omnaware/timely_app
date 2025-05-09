@@ -27,7 +27,7 @@ sealed class UserProfile {
         override val department: String,
         override val faculty: String,
         val abcId: String,
-        val year: String,
+        val sem: String,
         val rollno: String
     ): UserProfile()
 }

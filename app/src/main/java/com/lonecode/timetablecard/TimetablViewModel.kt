@@ -1,11 +1,10 @@
 package com.lonecode.timetablecard
 
-import android.util.Log
-import androidx.compose.ui.graphics.Color
-import androidx.lifecycle.ViewModel
+
 import androidx.lifecycle.viewModelScope
 import com.example.timetable.Course
 import com.example.timetable.TimeSlot
+import com.google.gson.Gson
 import com.lonecode.alert.DialogInputData
 // Assuming DialogInputData is defined in the same package or imported correctly
 // Use the correct import for DialogInputData if it's different
@@ -15,12 +14,21 @@ import com.lonecode.data.models.ProfessorModel
 import com.lonecode.data.models.Subject
 import com.lonecode.data.models.SubjectApiResponse
 import com.lonecode.data.models.timetable.Slot
+import com.lonecode.data.models.timetable.SwapRequest
+import com.lonecode.data.models.timetable.SwapResponse
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import android.util.Log
+import androidx.compose.ui.graphics.Color
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import com.lonecode.home.WeekdayTab
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import retrofit2.HttpException
 import java.io.IOException
 import java.util.UUID
+import kotlin.math.abs
 
 class TimetableViewModel : ViewModel() {
 
@@ -34,32 +42,54 @@ class TimetableViewModel : ViewModel() {
     companion object {
         const val RECESS_START_TIME = "13:30"
         const val RECESS_END_TIME = "14:00"
-        const val RECESS_ID_SUFFIX = "-RECESS"
+        const val RECESS_SLOT_ID = -1
+        const val EMPTY_SLOT_ID_PREFIX = -10 // Start negative IDs for empty slots from here
+
+        // Define the standard time slots for a day (excluding Recess)
+        // Adjust these times based on your actual schedule structure
+        val STANDARD_SLOT_TIMES = listOf(
+            "10:30" to "11:30",
+            "11:30" to "12:30",
+            "12:30" to "13:30",
+            // Recess (13:30 - 14:00) is handled separately
+            "14:00" to "15:00",
+            "15:00" to "16:00",
+            "16:00" to "17:00"
+            // Add more slots if needed (e.g., earlier or later)
+        )
     }
 
     init {
         Log.d("ViewModel", "Initializing TimetableViewModel")
+        // Set initial semester from shared prefs if available, otherwise use default
+        // val initialSemester = sharedPrefsManager.getSem() ?: _uiState.value.selectedSemester // Example
+        // _uiState.update { it.copy(selectedSemester = initialSemester) } // Update state if needed before loading
         loadTimetableData(_uiState.value.selectedSemester, _uiState.value.selectedDay)
         loadDropdownDataIfNeeded()
     }
 
-    // --- Core Data Loading Function ---
+    // --- Core Data Loading Function (MODIFIED) ---
     private fun loadTimetableData(uiSemester: String, uiDay: WeekdayTab) {
         val cacheKey = Pair(uiSemester, uiDay)
         Log.d("TimetableViewModel", "loadTimetableData called for $cacheKey")
-        loadDropdownDataIfNeeded()
+        loadDropdownDataIfNeeded(selectedSemesterForLoad = uiSemester) // Ensure dropdowns load for the *target* semester
+
         // 1. Check Cache
         timetableDataCache[cacheKey]?.let { cachedData ->
             Log.d("TimetableViewModel", "Cache hit for $cacheKey.")
-            val finalCachedData = ensureFixedRecessSlot(cachedData.toMutableList(), uiSemester, uiDay)
+            // Recess is already handled in cached data from previous merge/ensure steps
             val targetSemesterIndex = _uiState.value.semesters.indexOf(uiSemester).coerceAtLeast(0)
             _uiState.update { currentState ->
                 currentState.copy(
-                    isLoading = false, timeSlots = finalCachedData,
-                    selectedSemesterIndex = targetSemesterIndex, selectedDay = uiDay,
-                    showAddEditDialog = false, showDeleteConfirmationDialog = false // Close dialogs
+                    isLoading = false,
+                    timeSlots = cachedData, // Use cached data directly
+                    selectedSemesterIndex = targetSemesterIndex,
+                    selectedDay = uiDay,
+                    showAddEditDialog = false, // Close dialogs
+                    showDeleteConfirmationDialog = false
                 )
             }
+            Log.d("TimetableViewModel", "Loaded ${cachedData.size} slots from cache for $cacheKey.")
             return
         }
 
@@ -79,451 +109,291 @@ class TimetableViewModel : ViewModel() {
                 val apiSlots: List<Slot> = timetableApi.getTimetableForDay(apiSemesterString, apiDayString)
                 Log.d("TimetableViewModel", "API Success for $cacheKey. Received ${apiSlots.size} slots.")
 
-                val mappedTimeSlots = mapApiResponseToUiTimeSlots(apiSlots, uiSemester, uiDay)
-                val finalTimeSlots = ensureFixedRecessSlot(mappedTimeSlots.toMutableList(), uiSemester, uiDay)
+                // Map API response to UI slots (only creates slots for existing data)
+                val mappedApiTimeSlots = mapApiResponseToUiTimeSlots(apiSlots, uiSemester, uiDay)
+                Log.d("TimetableViewModel", "Mapped ${mappedApiTimeSlots.size} slots from API.")
 
+                // Merge API slots with standard empty slots
+                val mergedTimeSlots = mergeWithStandardSlots(mappedApiTimeSlots, uiDay)
+                Log.d("TimetableViewModel", "Merged with standard slots, total: ${mergedTimeSlots.size}")
+
+                // Ensure Recess slot is present and correct, then sort
+                val finalTimeSlots = ensureFixedRecessSlot(mergedTimeSlots.toMutableList(), uiSemester, uiDay)
+                Log.d("TimetableViewModel", "Ensured Recess slot, final count: ${finalTimeSlots.size}")
+
+
+                // Update cache with the complete list (including empty slots)
                 timetableDataCache[cacheKey] = finalTimeSlots
                 Log.d("TimetableViewModel", "Updated cache for $cacheKey with ${finalTimeSlots.size} items.")
 
-                _uiState.update { currentState -> currentState.copy(isLoading = false, timeSlots = finalTimeSlots, selectedSemesterIndex = targetSemesterIndex, selectedDay = uiDay) }
-                Log.d("TimetableViewModel", "Data mapped, recess ensured, and UI updated for $cacheKey.")
+                // Update UI state
+                _uiState.update { currentState ->
+                    currentState.copy(
+                        isLoading = false,
+                        timeSlots = finalTimeSlots,
+                        selectedSemesterIndex = targetSemesterIndex,
+                        selectedDay = uiDay
+                    )
+                }
+                Log.d("TimetableViewModel", "UI updated for $cacheKey.")
 
             } catch (e: Exception) {
+                // ... (error handling remains the same) ...
                 val errorMsg = when (e) { is IOException -> "Network Error"; is HttpException -> "Server Error ${e.code()}"; is IllegalStateException -> e.message ?: "Data Error"; else -> "Unknown Error" }
                 Log.e("TimetableViewModel", "Error fetching timetable for $cacheKey: ${e.localizedMessage}", e)
-                _uiState.update { currentState -> currentState.copy(isLoading = false, timeSlots = emptyList()) }
+                // Even on error, show empty slots for the day
+                val emptySlots = mergeWithStandardSlots(emptyList(), uiDay)
+                val finalEmptySlots = ensureFixedRecessSlot(emptySlots.toMutableList(), uiSemester, uiDay)
+                _uiState.update { currentState ->
+                    currentState.copy(
+                        isLoading = false,
+                        timeSlots = finalEmptySlots // Show empty structure
+                    )
+                }
                 showOverlayMessage(errorMsg, Color.Red, Color.White)
             }
         }
     }
 
-    // --- API to UI Mapping ---
+    // --- NEW Helper: Merge API data with standard slots ---
+    private fun mergeWithStandardSlots(
+        apiMappedSlots: List<TimeSlot>,
+        day: WeekdayTab
+    ): List<TimeSlot> {
+        val finalSlots = mutableListOf<TimeSlot>()
+        val apiSlotsMap = apiMappedSlots.associateBy { it.startTime } // Map by start time for quick lookup
+
+        STANDARD_SLOT_TIMES.forEachIndexed { index, (start, end) ->
+            val occupiedSlot = apiSlotsMap[start]
+            if (occupiedSlot != null) {
+                // Found a matching slot from API data
+                finalSlots.add(occupiedSlot)
+                Log.v("MergeSlots", "Using occupied slot for $start")
+            } else {
+                // No API data for this time, create an empty slot
+                // Generate a unique negative ID
+                val emptySlotId = EMPTY_SLOT_ID_PREFIX - index
+                finalSlots.add(
+                    TimeSlot(
+                        id = emptySlotId, // Assign unique negative ID
+                        startTime = start,
+                        endTime = end,
+                        course = null, // Mark as empty
+                        day = day
+                    )
+                )
+                Log.v("MergeSlots", "Created empty slot for $start with ID $emptySlotId")
+            }
+        }
+        return finalSlots // Return the merged list (still needs recess + sorting)
+    }
+
+
+    // --- API to UI Mapping (Keep your corrected version) ---
     private fun mapApiResponseToUiTimeSlots(apiSlots: List<Slot>, uiSemester: String, uiDay: WeekdayTab): List<TimeSlot> {
+        // ... (Your existing, corrected mapping logic) ...
         if (apiSlots.isNullOrEmpty()) return emptyList()
-        val validApiSlots = apiSlots.filter { !it.timeSlotString.isNullOrBlank() }
+        val validApiSlots = apiSlots.filter {
+            !it.timeSlotString.isNullOrBlank() && !it.lectureType.equals("Recess", ignoreCase = true)
+        }
         val groupedByTime = validApiSlots.groupBy { it.timeSlotString!! }
         val resultTimeSlots = mutableListOf<TimeSlot>()
-
+        Log.d("mapApi", "Processing ${groupedByTime.size} time groups for $uiDay")
         for ((timeSlotString, slotsInGroup) in groupedByTime) {
             val (startTime, endTime) = parseTimeSlotString(timeSlotString)
-            if (startTime == null || endTime == null || startTime == RECESS_START_TIME) continue
-
-            try {
+            if (startTime == null || endTime == null) { Log.w("mapApi", "Skipping group due to invalid time string: $timeSlotString"); continue }
+            val representativeSlot = slotsInGroup.first(); val backendSlotId = representativeSlot.id
+            try { /* ... your existing when block for Theory/Practical mapping ... */
                 var courseForSlot: Course? = null
-                val isPractical = slotsInGroup.any { it.lectureType.equals("Practical", ignoreCase = true) }
-                // Check if we have distinct Batch1/Batch2 entries *at the same time*
-                val batch1Slot = slotsInGroup.find { it.batch.equals("Batch1", ignoreCase = true) }
-                val batch2Slot = slotsInGroup.find { it.batch.equals("Batch2", ignoreCase = true) }
-
-                if (isPractical && batch1Slot != null && batch2Slot != null && slotsInGroup.size >= 2) {
-                    // --- Scenario: Found distinct Batch1 and Batch2 entries ---
-                    val b1SubName = batch1Slot.subject ?: "B1 Subject?"
-                    val b1ProfCode = batch1Slot.professorCode
-                    val b1SubCode = batch1Slot.subjectCode // Store potentially specific code
-                    val b1BatchId = batch1Slot.batch ?: "Batch1" // Store the exact batch string
-
-                    val b2SubName = batch2Slot.subject ?: "B2 Subject?"
-                    val b2ProfCode = batch2Slot.professorCode
-                    val b2SubCode = batch2Slot.subjectCode // Store potentially specific code
-                    val b2BatchId = batch2Slot.batch ?: "Batch2" // Store the exact batch string
-
-                    val uiLocation = b1ProfCode ?: b2ProfCode ?: "Lab"
-
-                    courseForSlot = Course.Lab(
-                        id = "L-${b1SubCode ?: "NA"}-${b2SubCode ?: "NA"}-$startTime-${UUID.randomUUID()}",
-                        batch1Subject = b1SubName, batch1Professor = b1ProfCode ?: "NA", batch1SubjectCode = b1SubCode, batch1BatchIdentifier = b1BatchId,
-                        batch2Subject = b2SubName, batch2Professor = b2ProfCode ?: "NA", batch2SubjectCode = b2SubCode, batch2BatchIdentifier = b2BatchId,
-                        location = uiLocation,
-                        color = generateColorFromText("$b1SubName/$b2SubName"),
-                    )
-                    Log.d("mapApi", "Mapped Lab (B1/B2 distinct): ${b1SubName}/${b2SubName} at $startTime")
-
-                } else if (isPractical || slotsInGroup.size >= 1) {
-                    // --- Scenario: Practical, but maybe only one record or "All" batch ---
-                    // Handle cases like CD-Lab which appeared twice but with batch="All" in your example
-                    // Or a single practical entry. Treat B1 and B2 as potentially the same here.
-                    val representativeSlot = slotsInGroup.first() // Take the first one
-                    val subName = representativeSlot.subject ?: "Practical?"
-                    val profCode = representativeSlot.professorCode
-                    val subCode = representativeSlot.subjectCode
-                    // *** Important: Use the actual batch string from the API if it's consistently "All" for these cases ***
-                    val batchId = representativeSlot.batch ?: "All" // Default to "All" if missing, but use API value if present
-                    val uiLocation = profCode ?: "Lab"
-
-                    // If backend uses B1/B2 even for "All" batch practicals, this needs adjustment.
-                    // Assuming for now it's okay to represent B1/B2 identically for UI in this case.
-                    courseForSlot = Course.Lab(
-                        id = "L-${subCode ?: "NA"}-SINGLE-$startTime-${UUID.randomUUID()}",
-                        batch1Subject = subName, batch1Professor = profCode ?: "NA", batch1SubjectCode = subCode, batch1BatchIdentifier = batchId, // Use determined batchId
-                        batch2Subject = subName, batch2Professor = profCode ?: "NA", batch2SubjectCode = subCode, batch2BatchIdentifier = batchId, // Use same batchId
-                        location = uiLocation,
-                        color = generateColorFromText(subName),
-                    )
-                    Log.d("mapApi", "Mapped Lab (Single/All Batch): $subName at $startTime, Batch: $batchId")
-
-
-                } else { // --- Scenario: Theory ---
-                    val theorySlot = slotsInGroup.first()
-                    val uiLocation = theorySlot.professorCode ?: "Classroom"
-                    courseForSlot = Course.Theory(
-                        id = "C-${theorySlot.subjectCode ?: "NA"}-$startTime-${UUID.randomUUID()}",
-                        name = theorySlot.subject ?: "Unknown", code = theorySlot.subjectCode ?: "N/A",
-                        professor = theorySlot.professorCode ?: "N/A", location = uiLocation,
-                        color = generateColorFromText(theorySlot.subjectCode),
-                    )
-                    Log.d("mapApi", "Mapped Theory: ${theorySlot.subject} at $startTime")
+                when {
+                    representativeSlot.lectureType.equals("Theory", ignoreCase = true) -> { /* ... theory mapping ... */
+                        if (slotsInGroup.size > 1) { Log.w("mapApi", "Warning: Multiple slots for Theory: $timeSlotString") }
+                        val uiLocation = representativeSlot.professorCode ?: "Classroom"
+                        courseForSlot = Course.Theory( id = "C-${representativeSlot.subjectCode ?: "NA"}-$startTime-${UUID.randomUUID()}", name = representativeSlot.subject ?: "Unknown Theory", code = representativeSlot.subjectCode ?: "N/A", professor = representativeSlot.professorCode ?: "N/A", location = uiLocation, color = generateColorFromText(representativeSlot.subjectCode ?: representativeSlot.subject) )
+                        Log.d("mapApi", "Mapped Theory: ${courseForSlot.name} at $startTime")
+                    }
+                    representativeSlot.lectureType.equals("Practical", ignoreCase = true) -> { /* ... practical mapping ... */
+                        val batch1Slot = slotsInGroup.find { it.batch.equals("Batch1", ignoreCase = true) }
+                        val batch2Slot = slotsInGroup.find { it.batch.equals("Batch2", ignoreCase = true) }
+                        if (batch1Slot != null && batch2Slot != null) {
+                            val b1SubName = batch1Slot.subject ?: "B1 Subject?"; val b1ProfCode = batch1Slot.professorCode; val b1SubCode = batch1Slot.subjectCode; val b1BatchId = batch1Slot.batch
+                            val b2SubName = batch2Slot.subject ?: "B2 Subject?"; val b2ProfCode = batch2Slot.professorCode; val b2SubCode = batch2Slot.subjectCode; val b2BatchId = batch2Slot.batch
+                            val uiLocation = b1ProfCode ?: b2ProfCode ?: "Lab"
+                            courseForSlot = Course.Lab( id = "L-${b1SubCode ?: "NA"}-${b2SubCode ?: "NA"}-$startTime-${UUID.randomUUID()}", batch1Subject = b1SubName, batch1Professor = b1ProfCode ?: "NA", batch1SubjectCode = b1SubCode, batch1BatchIdentifier = b1BatchId ?: "Batch1", batch2Subject = b2SubName, batch2Professor = b2ProfCode ?: "NA", batch2SubjectCode = b2SubCode, batch2BatchIdentifier = b2BatchId ?: "Batch2", location = uiLocation, color = generateColorFromText("$b1SubName/$b2SubName") )
+                            Log.d("mapApi", "Mapped Lab (B1/B2 distinct): ${b1SubName}/${b2SubName} at $startTime")
+                        } else {
+                            val subName = representativeSlot.subject ?: "Practical?"; val profCode = representativeSlot.professorCode; val subCode = representativeSlot.subjectCode; val batchId = representativeSlot.batch ?: "All"; val uiLocation = profCode ?: "Lab"
+                            courseForSlot = Course.Lab( id = "L-${subCode ?: "NA"}-SINGLE-$startTime-${UUID.randomUUID()}", batch1Subject = subName, batch1Professor = profCode ?: "NA", batch1SubjectCode = subCode, batch1BatchIdentifier = batchId, batch2Subject = subName, batch2Professor = profCode ?: "NA", batch2SubjectCode = subCode, batch2BatchIdentifier = batchId, location = uiLocation, color = generateColorFromText(subName) )
+                            Log.d("mapApi", "Mapped Lab (Single/All Batch): $subName at $startTime, Batch: $batchId")
+                        }
+                    }
+                    else -> { Log.w("mapApi", "Unhandled lecture type '${representativeSlot.lectureType}' for time slot $timeSlotString") }
                 }
-                resultTimeSlots.add(TimeSlot(id = "$uiSemester-$uiDay-$startTime-${UUID.randomUUID()}", startTime = startTime, endTime = endTime, course = courseForSlot, day = uiDay))
-            } catch (mapE: Exception) { /* ... error handling ... */ }
+                if (courseForSlot != null) { resultTimeSlots.add( TimeSlot(id = backendSlotId, startTime = startTime, endTime = endTime, course = courseForSlot, day = uiDay) ) }
+            } catch (mapE: Exception) { Log.e("mapApi", "Error mapping group for time $timeSlotString: ${mapE.message}", mapE) }
         }
+        Log.d("mapApi", "Finished mapping. ${resultTimeSlots.size} UI TimeSlots created.")
         return resultTimeSlots
     }
-    // --- Recess Handling & Helpers ---
+
+
+    // --- Recess Handling & Helpers (Keep as is - ensureFixedRecessSlot also sorts) ---
     private fun ensureFixedRecessSlot(slots: MutableList<TimeSlot>, uiSemester: String, uiDay: WeekdayTab): List<TimeSlot> {
-        val recessIndex = slots.indexOfFirst { it.startTime == RECESS_START_TIME }; if (recessIndex != -1) { val es = slots[recessIndex]; if (es.course != null || !es.id.endsWith(RECESS_ID_SUFFIX)) slots[recessIndex] = es.copy(id = "$uiSemester-$uiDay${RECESS_ID_SUFFIX}", course = null) } else slots.add(TimeSlot(id = "$uiSemester-$uiDay${RECESS_ID_SUFFIX}", startTime = RECESS_START_TIME, endTime = RECESS_END_TIME, course = null, day = uiDay)); return slots.sortedBy { it.startTime }
+        // ... (Your existing logic to add/correct Recess slot) ...
+        val recessIndex = slots.indexOfFirst { it.startTime == RECESS_START_TIME };
+        if (recessIndex != -1) { /* ... Correct existing ... */
+            val existingRecess = slots[recessIndex]
+            if (existingRecess.course != null || existingRecess.id != RECESS_SLOT_ID) { // Also check ID just in case
+                slots[recessIndex] = TimeSlot( id = RECESS_SLOT_ID, startTime = RECESS_START_TIME, endTime = RECESS_END_TIME, course = null, day = uiDay )
+                Log.d("RecessCheck", "Corrected existing Recess slot.")
+            }
+        } else { /* ... Add new ... */
+            slots.add( TimeSlot( id = RECESS_SLOT_ID, startTime = RECESS_START_TIME, endTime = RECESS_END_TIME, course = null, day = uiDay ) )
+            Log.d("RecessCheck", "Added new Recess slot.")
+        }
+        // Always sort by start time *after* ensuring Recess is present
+        return slots.sortedBy { it.startTime }
     }
-    private fun parseTimeSlotString(timeSlotString: String?): Pair<String?, String?> {
-        if (timeSlotString.isNullOrBlank())
-            return Pair(null, null);
-        return try {
-            val p = timeSlotString.split("-").map { it.trim() }; if (p.size == 2) Pair(p[0].split(":").take(2).joinToString(":"), p[1].split(":").take(2).joinToString(":"))
-            else Pair(null, null) }
-        catch (e: Exception) { Pair(null, null) }
+    private fun parseTimeSlotString(timeSlotString: String?): Pair<String?, String?> { /* ... same ... */
+        if (timeSlotString.isNullOrBlank()) return Pair(null, null); return try { val p = timeSlotString.split("-").map { it.trim() }; if (p.size == 2) Pair(p[0].split(":").take(2).joinToString(":"), p[1].split(":").take(2).joinToString(":")) else Pair(null, null) } catch (e: Exception) { Pair(null, null) }
     }
-    private fun generateColorFromText(text: String?): Color {
+    private fun generateColorFromText(text: String?): Color { /* ... same ... */
         val vt = text ?: "def"; val h = vt.hashCode(); val r = (h*13 and 0xFF0000 shr 16).coerceIn(50,210); val g = (h*29 and 0x00FF00 shr 8).coerceIn(50,210); val b = (h*41 and 0x0000FF).coerceIn(50,210); return Color(r,g,b)
     }
 
-    // --- Semester/Day Selection ---
-    fun selectSemester(semester: String) { // 'semester' here is the NEW value, e.g., "Sem 6"
+    // --- Semester/Day Selection (Keep as is) ---
+    fun selectSemester(semester: String) { /* ... same ... */
         if (semester != _uiState.value.selectedSemester && _uiState.value.semesters.contains(semester)) {
             Log.d("VM", "Semester selected - $semester")
             clearCacheForSemesterChange()
-            // Load timetable first
             loadTimetableData(semester, _uiState.value.selectedDay)
-            // *** Pass the NEW semester string directly ***
             loadDropdownDataIfNeeded(forceReload = true, selectedSemesterForLoad = semester)
         }
     }
-    fun selectPreviousSemester() { val i = _uiState.value.selectedSemesterIndex; if (i > 0) selectSemester(_uiState.value.semesters[i - 1]) }
-    fun selectNextSemester() { val i = _uiState.value.selectedSemesterIndex; val s = _uiState.value.semesters; if (i < s.lastIndex) selectSemester(s[i + 1]) }
-    fun selectDay(day: WeekdayTab) { if (day != _uiState.value.selectedDay) loadTimetableData(_uiState.value.selectedSemester, day) }
-    private fun clearCacheForSemesterChange() { timetableDataCache.clear(); Log.d("VM", "Cache cleared for semester change.") }
+    fun selectPreviousSemester() { /* ... same ... */ val i = _uiState.value.selectedSemesterIndex; if (i > 0) selectSemester(_uiState.value.semesters[i - 1]) }
+    fun selectNextSemester() { /* ... same ... */ val i = _uiState.value.selectedSemesterIndex; val s = _uiState.value.semesters; if (i < s.lastIndex) selectSemester(s[i + 1]) }
+    fun selectDay(day: WeekdayTab) { /* ... same ... */ if (day != _uiState.value.selectedDay) loadTimetableData(_uiState.value.selectedSemester, day) }
+    private fun clearCacheForSemesterChange() { /* ... same ... */ timetableDataCache.clear(); Log.d("VM", "Cache cleared for semester change.") }
 
 
-    // --- Dialog Management ---
-    // ** CORRECTED DialogMode usage **
-    fun onAddSlotClicked(slot: TimeSlot) {
-        Log.d("ViewModel", "Add requested for slot: ${slot.startTime} on ${slot.day}")
+    // --- Dialog Management (Keep as is) ---
+    fun onAddSlotClicked(slot: TimeSlot) { /* ... same ... */
+        Log.d("ViewModel", "Add requested for slot: ${slot.startTime} on ${slot.day} (ID: ${slot.id})") // Log ID
         _uiState.update { it.copy(showAddEditDialog = true, dialogMode = DialogMode.ADD, dialogTargetSlot = slot, dialogInitialData = null, isSavingSlot = false) }
         loadDropdownDataIfNeeded()
     }
-    // ** CORRECTED DialogMode usage **
-    fun onEditSlotClicked(course: Course, slot: TimeSlot) {
-        Log.d("ViewModel", "Edit requested for course: ${course.id} in slot ${slot.startTime}")
-        val initialData = createInitialDataForEdit(course) // Use the UPDATED permissive helper
-
-        // ** Only fail if initialData is null AND dropdowns ARE loaded (indicates true lookup failure) **
-        // If dropdowns aren't loaded, initialData being null is expected, allow opening dialog.
-        if (initialData == null && _uiState.value.subjects.isNotEmpty() && _uiState.value.professors.isNotEmpty()) {
-            Log.e("ViewModel", "Failed to create initial data for edit dialog despite dropdowns being loaded. Aborting edit.")
-            showOverlayMessage("Error preparing edit data. Data mismatch?", Color.Red, Color.White)
-            return
-        }
-        // If initialData is null because dropdowns aren't loaded, we still show the dialog
-        if (initialData == null) {
-            Log.w("ViewModel", "Dropdowns not loaded yet or lookup failed for some fields. Opening edit dialog with potentially empty selections.")
-        } else {
-            Log.d("ViewModel", "Successfully created initial data for edit: $initialData")
-        }
-
-        _uiState.update { it.copy(showAddEditDialog = true, dialogMode = DialogMode.EDIT, dialogTargetSlot = slot, dialogInitialData = initialData, isSavingSlot = false) } // Pass potentially null initialData
-        loadDropdownDataIfNeeded() // Ensure dropdowns load if they haven't
+    fun onEditSlotClicked(course: Course, slot: TimeSlot) { /* ... same ... */
+        Log.d("ViewModel", "Edit requested for course: ${course.id} in slot ${slot.startTime} (ID: ${slot.id})")
+        // ... rest of the function ...
+        val initialData = createInitialDataForEdit(course)
+        if (initialData == null && _uiState.value.subjects.isNotEmpty() && _uiState.value.professors.isNotEmpty()) { /* ... error ... */ return }
+        if (initialData == null) { Log.w("ViewModel", "Dropdowns not loaded/lookup failed. Opening edit dialog potentially empty.") }
+        else { Log.d("ViewModel", "Successfully created initial data for edit: $initialData") }
+        _uiState.update { it.copy(showAddEditDialog = true, dialogMode = DialogMode.EDIT, dialogTargetSlot = slot, dialogInitialData = initialData, isSavingSlot = false) }
+        loadDropdownDataIfNeeded()
     }
-    fun onDeleteSlotClicked(course: Course, slot: TimeSlot) { /* ... (Keep as is) ... */
-        if (slot.startTime == RECESS_START_TIME) { showOverlayMessage("Cannot delete Recess Break", Color.Yellow, Color.Black); return }; Log.d("VM", "Delete requested for course: ${course.id}"); _uiState.update { it.copy(showDeleteConfirmationDialog = true, slotToDelete = slot, isDeletingSlot = false) }
+    fun onDeleteSlotClicked(course: Course, slot: TimeSlot) { /* ... same ... */
+        if (slot.id == RECESS_SLOT_ID || slot.startTime == RECESS_START_TIME) { /* ... prevent delete ... */ return }; Log.d("VM", "Delete requested for course: ${course.id}"); _uiState.update { it.copy(showDeleteConfirmationDialog = true, slotToDelete = slot, isDeletingSlot = false) }
     }
-    fun dismissAddEditDialog() { _uiState.update { it.copy(showAddEditDialog = false, dialogTargetSlot = null, dialogInitialData = null, isSavingSlot = false) }; Log.d("VM", "Add/Edit dialog dismissed.") }
-    fun dismissDeleteDialog() { _uiState.update { it.copy(showDeleteConfirmationDialog = false, slotToDelete = null, isDeletingSlot = false) }; Log.d("VM", "Delete dialog dismissed.") }
-
-    // ** UPDATED ** Helper: Create Initial Data for Edit - More Permissive
-    private fun createInitialDataForEdit(course: Course): DialogInputData? {
-        val subjects = _uiState.value.subjects
-        val professors = _uiState.value.professors
-        Log.d("createInitialData", "Attempting prep. Subjects loaded: ${subjects.size}, Professors loaded: ${professors.size}")
-        // Don't require dropdowns to be loaded to proceed, just attempt lookups
-
-        return try {
-            when (course) {
-                is Course.Theory -> {
-                    Log.d("createInitialData", "Theory: N='${course.name}', C='${course.code}', P='${course.professor}'")
-                    val subj = subjects.find { it.name == course.name && it.code == course.code }
-                    val prof = professors.find { it.code == course.professor }
-                    if (subj == null) Log.w("createInitialData", "Theory Subj lookup FAILED") else Log.d("createInitialData", "Theory Subj lookup OK: ID=${subj.id}")
-                    if (prof == null) Log.w("createInitialData", "Theory Prof lookup FAILED") else Log.d("createInitialData", "Theory Prof lookup OK: ID=${prof.id}")
-                    // Create object even if lookups fail, using null for IDs
-                    DialogInputData("Theory", subj?.id, prof?.id)
-                }
-                is Course.Lab -> {
-                    Log.d("createInitialData", "Lab: S1='${course.batch1Subject}', P1='${course.batch1Professor}', S2='${course.batch2Subject}', P2='${course.batch2Professor}'")
-                    val s1 = subjects.find { it.name == course.batch1Subject }
-                    val p1 = professors.find { it.code == course.batch1Professor }
-                    val s2 = subjects.find { it.name == course.batch2Subject }
-                    val p2 = professors.find { it.code == course.batch2Professor }
-                    if (s1 == null) Log.w("createInitialData", "Lab S1 lookup FAILED") else Log.d("createInitialData", "Lab S1 lookup OK: ID=${s1.id}")
-                    if (p1 == null) Log.w("createInitialData", "Lab P1 lookup FAILED") else Log.d("createInitialData", "Lab P1 lookup OK: ID=${p1.id}")
-                    if (s2 == null) Log.w("createInitialData", "Lab S2 lookup FAILED") else Log.d("createInitialData", "Lab S2 lookup OK: ID=${s2.id}")
-                    if (p2 == null) Log.w("createInitialData", "Lab P2 lookup FAILED") else Log.d("createInitialData", "Lab P2 lookup OK: ID=${p2.id}")
-                    // Create object even if lookups fail, using null for IDs
-                    DialogInputData("Practical", s1?.id, p1?.id, s2?.id, p2?.id)
-                }
-            }
-        } catch (e: Exception) { Log.e("createInitialData", "Exception: ${e.message}", e); null }
-    }
+    fun dismissAddEditDialog() { /* ... same ... */ _uiState.update { it.copy(showAddEditDialog = false, dialogTargetSlot = null, dialogInitialData = null, isSavingSlot = false) }; Log.d("VM", "Add/Edit dialog dismissed.") }
+    fun dismissDeleteDialog() { /* ... same ... */ _uiState.update { it.copy(showDeleteConfirmationDialog = false, slotToDelete = null, isDeletingSlot = false) }; Log.d("VM", "Delete dialog dismissed.") }
+    private fun createInitialDataForEdit(course: Course): DialogInputData? { /* ... same ... */ return try { when (course) { is Course.Theory -> { val subj = _uiState.value.subjects.find { it.name == course.name && it.code == course.code }; val prof = _uiState.value.professors.find { it.code == course.professor }; DialogInputData("Theory", subj?.id, prof?.id) } is Course.Lab -> { val s1 = _uiState.value.subjects.find { it.name == course.batch1Subject }; val p1 = _uiState.value.professors.find { it.code == course.batch1Professor }; val s2 = _uiState.value.subjects.find { it.name == course.batch2Subject }; val p2 = _uiState.value.professors.find { it.code == course.batch2Professor }; DialogInputData("Practical", s1?.id, p1?.id, s2?.id, p2?.id) } } } catch (e: Exception) { Log.e("createInitialData", "Exception: ${e.message}", e); null } }
 
     // --- API Interactions ---
-    // ** confirmDeleteSlot using @HTTP workaround, with corrected finally block **
-    // ** REVISED ** confirmDeleteSlot (Using @HTTP workaround)
-    // Passes correct Batch Identifier to helper function
-    fun confirmDeleteSlot() {
+    fun confirmDeleteSlot() { /* ... same ... */
         val slotToDelete = _uiState.value.slotToDelete ?: return
-        val courseToDelete = slotToDelete.course ?: return
-        Log.d("ViewModel", "Confirming delete for UI Course: ${courseToDelete.id}")
-
-        // --- Determine the correct Batch Identifier(s) to delete ---
-        val batchIdentifiersToDelete = mutableListOf<String>()
-        if (courseToDelete is Course.Theory) {
-            batchIdentifiersToDelete.add("All") // Theory uses "All"
-        } else if (courseToDelete is Course.Lab) {
-            // For labs, we need to potentially delete both batches
-            // Use the identifiers stored in the Course.Lab object
-            batchIdentifiersToDelete.add(courseToDelete.batch1BatchIdentifier)
-            // Only add second batch if its identifier is different from the first
-            if (courseToDelete.batch2BatchIdentifier != courseToDelete.batch1BatchIdentifier) {
-                batchIdentifiersToDelete.add(courseToDelete.batch2BatchIdentifier)
-            }
+        if (slotToDelete.id < 0) { // Cannot delete non-backend slots (empty/recess)
+            showOverlayMessage("Cannot delete this slot.", Color.Yellow, Color.Black)
+            dismissDeleteDialog()
+            return
         }
-        val error: String? = ""
-        if (batchIdentifiersToDelete.isEmpty()) {
-            Log.e("VM", "Delete aborted: Could not determine batch identifiers for course type.")
-            showOverlayMessage("Error identifying item type", Color.Red, Color.White); dismissDeleteDialog(); return
-        }
-        // --- End Batch Identifier Determination ---
-
-
+        // ... rest of existing delete logic ...
+        val courseToDelete = slotToDelete.course ?: return; Log.d("ViewModel", "Confirming delete for UI Course: ${courseToDelete.id}")
+        val batchIdentifiersToDelete = mutableListOf<String>(); if (courseToDelete is Course.Theory) { batchIdentifiersToDelete.add("All") } else if (courseToDelete is Course.Lab) { batchIdentifiersToDelete.add(courseToDelete.batch1BatchIdentifier); if (courseToDelete.batch2BatchIdentifier != courseToDelete.batch1BatchIdentifier) { batchIdentifiersToDelete.add(courseToDelete.batch2BatchIdentifier) } }
+        var error: String? = ""
+        if (batchIdentifiersToDelete.isEmpty()) { Log.e("VM", "Delete aborted: Could not determine batch identifiers."); showOverlayMessage("Error identifying item type", Color.Red, Color.White); dismissDeleteDialog(); return }
         viewModelScope.launch {
-            _uiState.update { it.copy(isDeletingSlot = true) }
-            var success = true // Assume success initially, set to false on any failure
-            var firstErrorMsg = "Failed to remove class" // Store the first error encountered
-
+            _uiState.update { it.copy(isDeletingSlot = true) }; var success = true; var firstErrorMsg = "Failed to remove class"
             try {
-                Log.d("VM", "Coroutine launched for delete (@HTTP). Will attempt delete for batches: $batchIdentifiersToDelete")
-
-                // --- Loop through Batch Identifiers and call DELETE for each ---
+                Log.d("VM", "Delete coroutine started for batches: $batchIdentifiersToDelete")
                 withContext(Dispatchers.IO) {
                     batchIdentifiersToDelete.forEach { batchId ->
-                        // 1. Create the Slot object for the specific batch
-                        val slotObjectToSend = createBackendSlotObjectForDelete(
-                            slotToDelete,
-                            courseToDelete,
-                            _uiState.value.selectedSemester,
-                            batchId // Pass the specific batch identifier
-                        )
-
-                        if (slotObjectToSend == null) {
-                            // Log specific batch failure
-                            Log.e("VM", "Delete object creation failed for batch: $batchId")
-                            // Set error message and mark failure, but continue trying other batches if any?
-                            // For simplicity, let's make the whole operation fail if prep fails
-                            firstErrorMsg = "Error preparing delete for batch $batchId"
-                            success = false
-                            return@withContext // Exit IO context if prep fails
-                        }
-
-                        Log.d("VM", "IO: Calling deleteSlot(@HTTP) for Batch '$batchId' with Body: $slotObjectToSend")
+                        val slotObjectToSend = createBackendSlotObjectForDelete( slotToDelete, courseToDelete, _uiState.value.selectedSemester, batchId )
+                        if (slotObjectToSend == null) { firstErrorMsg = "Error preparing delete for batch $batchId"; success = false; return@withContext }
+                        Log.d("VM", "IO: Calling deleteSlot(@HTTP) for Batch '$batchId'")
                         try {
-                            Log.i("VM", ">>> Calling timetableApi.deleteSlot (@HTTP) for Batch '$batchId' NOW...")
-                            val response = timetableApi.deleteSlot(slotObjectToSend) // Assumes @HTTP signature
-                            Log.i("VM", "<<< timetableApi.deleteSlot call finished for Batch '$batchId'.")
-
-                            if (!response.isSuccessful) {
-                                // Capture the first error encountered
-                                if (success) { // Only capture the first error message
-                                   val errorMsg = "Error removing class (Code: ${response.code()}) on batch $batchId"
-                                }
-                                success = false // Mark overall success as false
-                                Log.e("VM", "$error - Resp: ${response.errorBody()?.string()}")
-                                // Decide whether to continue deleting other batches or stop on first error
-                                // For simplicity, let's stop on first error by returning from withContext
-                                return@withContext
-                            } else {
-                                Log.i("VM", "Delete API OK for Batch '$batchId' (Code: ${response.code()})")
-                            }
-                        } catch (apiError: Exception) {
-                            Log.e("VM", "!!! ERROR DURING deleteSlot CALL for Batch '$batchId' !!!", apiError)
-                            if (success) { // Only capture first error
-                                val errorMsg = when(apiError) { is IOException -> "Network error"; else -> "Delete error on batch $batchId" }
-                            }
-                            success = false
-                            throw apiError // Rethrow to be caught by outer catch block
-                        }
-                    } // End forEach batchIdentifier
-                } // End withContext
-
-            } catch (e: Exception) {
-                Log.e("VM", "!!! Exception during overall delete process: ${e.message}", e)
-                // If error wasn't already set by HTTP failure, set a generic one
-                if (success) { // Check if an error message wasn't already set by HttpException
-                     // errorMsg = when(e) { is IOException -> "Network error"; is IllegalStateException -> e.message ?: "Data error"; else -> "Delete process error" }
-                }
-                success = false
-            } finally {
-                Log.d("VM", "Delete finally block. Overall Success: $success. Updating UI.")
-                _uiState.update { it.copy(isDeletingSlot = false) } // Stop loading
-                if (success) {
-                    showOverlayMessage("Class removed", Color.Green, Color.Black)
-                    clearCacheForSlot(slotToDelete)
-                    loadTimetableData(_uiState.value.selectedSemester, _uiState.value.selectedDay)
-                } else {
-                    if (error != null) {
-                        showOverlayMessage(error, Color.Red, Color.White)
-                    } // Show the first or generic error
-                }
-                dismissDeleteDialog() // Always dismiss
-            }
-        } // End viewModelScope.launch
-    }
-    // Helper: Create Backend Slot Object for DELETE Request Body
-    // ** REVISED ** Helper: Create Backend Slot Object for DELETE Request Body
-    // Added batchIdentifier parameter
-    private fun createBackendSlotObjectForDelete(
-        uiTimeSlot: TimeSlot,
-        uiCourse: Course,
-        semesterName: String,
-        batchIdentifier: String // <<< ADDED parameter (e.g., "Batch1", "Batch2", "All")
-    ): Slot? {
-        val semesterApi = mapUiSemesterToApiString(semesterName) ?: return null
-        val dayApi = mapWeekdayTabToApiString(uiTimeSlot.day)
-        val timeSlotApi = "${uiTimeSlot.startTime}:00 - ${uiTimeSlot.endTime}:00"
-
-        return try {
-            when (uiCourse) {
-                is Course.Theory -> Slot(
-                    semester = semesterApi, day = dayApi, timeSlotString = timeSlotApi,
-                    lectureType = "Theory", subject = uiCourse.name,
-                    subjectCode = uiCourse.code.takeIf { it != "N/A" },
-                    professorCode = uiCourse.professor.takeIf { it != "N/A" },
-                    batch = batchIdentifier, // Should be "All" for Theory
-                    professorName = findProfessorName(uiCourse.professor)
-                    // Add other required Slot fields...
-                )
-                is Course.Lab -> {
-                    // Determine which batch's details to use based on the identifier passed in
-                    val subjectName: String
-                    val subjectCode: String?
-                    val professorCode: String?
-                    val professorName: String?
-
-                    if (batchIdentifier.equals(uiCourse.batch1BatchIdentifier, ignoreCase = true)) {
-                        subjectName = uiCourse.batch1Subject
-                        subjectCode = uiCourse.batch1SubjectCode?.takeIf { it != "N/A" } ?: findSubjectCode(subjectName)?.takeIf { it != "N/A" } // Try lookup if needed
-                        professorCode = uiCourse.batch1Professor.takeIf { it != "N/A" }
-                        professorName = findProfessorName(uiCourse.batch1Professor)
-                    } else if (batchIdentifier.equals(uiCourse.batch2BatchIdentifier, ignoreCase = true)) {
-                        subjectName = uiCourse.batch2Subject
-                        subjectCode = uiCourse.batch2SubjectCode?.takeIf { it != "N/A" } ?: findSubjectCode(subjectName)?.takeIf { it != "N/A" }
-                        professorCode = uiCourse.batch2Professor.takeIf { it != "N/A" }
-                        professorName = findProfessorName(uiCourse.batch2Professor)
-                    } else {
-                        // Fallback if batchIdentifier doesn't match B1 or B2 (e.g., "All")
-                        // Use B1 details as the representative? Needs care.
-                        Log.w("VM", "Delete object creation: BatchIdentifier '$batchIdentifier' didn't match B1/B2 identifiers ('${uiCourse.batch1BatchIdentifier}', '${uiCourse.batch2BatchIdentifier}'). Using B1 details.")
-                        subjectName = uiCourse.batch1Subject
-                        subjectCode = uiCourse.batch1SubjectCode?.takeIf { it != "N/A" } ?: findSubjectCode(subjectName)?.takeIf { it != "N/A" }
-                        professorCode = uiCourse.batch1Professor.takeIf { it != "N/A" }
-                        professorName = findProfessorName(uiCourse.batch1Professor)
+                            val response = timetableApi.deleteSlot(slotObjectToSend)
+                            if (!response.isSuccessful) { if (success) { error = "Error removing class (Code: ${response.code()}) on batch $batchId" }; success = false; Log.e("VM", "$error - Resp: ${response.errorBody()?.string()}"); return@withContext }
+                            else { Log.i("VM", "Delete API OK for Batch '$batchId' (Code: ${response.code()})") }
+                        } catch (apiError: Exception) { if (success) { error = when(apiError) { is IOException -> "Network error"; else -> "Delete error on batch $batchId" } }; success = false; throw apiError }
                     }
-
-                    Slot(
-                        semester = semesterApi, day = dayApi, timeSlotString = timeSlotApi,
-                        lectureType = "Practical", subject = subjectName, subjectCode = subjectCode,
-                        professorCode = professorCode,
-                        batch = batchIdentifier, // Use the specific batch passed in
-                        professorName = professorName
-                        // Add other required Slot fields...
-                    )
                 }
+            } catch (e: Exception) { Log.e("VM", "!!! Exception during delete process: ${e.message}", e); if (success) { error = when(e) { is IOException -> "Network error"; is IllegalStateException -> e.message ?: "Data error"; else -> "Delete process error" } }; success = false }
+            finally {
+                Log.d("VM", "Delete finally block. Success: $success.")
+                _uiState.update { it.copy(isDeletingSlot = false) }
+                if (success) { showOverlayMessage("Class removed", Color.Green, Color.Black); clearCacheForSlot(slotToDelete); loadTimetableData(_uiState.value.selectedSemester, _uiState.value.selectedDay) }
+                else { if (!error.isNullOrEmpty()) { showOverlayMessage(error!!, Color.Red, Color.White) } else { showOverlayMessage(firstErrorMsg, Color.Red, Color.White) } }
+                dismissDeleteDialog()
             }
-        } catch (e: Exception) { Log.e("VM", "Err createBackendSlotForDelete: ${e.message}"); null }
+        }
     }
-    // ** REVISED ** Save Slot (Handles ADD and EDIT using DELETE+ADD with Body)
-    // ** CORRECTED DialogMode Usage **
-    // ** REVISED ** Save Slot (Handles ADD and EDIT using DELETE+ADD with Body)
-    // ** Handles specific Batches for Practicals **
+    private fun createBackendSlotObjectForDelete( /* ... same ... */ uiTimeSlot: TimeSlot, uiCourse: Course, semesterName: String, batchIdentifier: String ): Slot? {
+        val semesterApi = mapUiSemesterToApiString(semesterName) ?: return null; val dayApi = mapWeekdayTabToApiString(uiTimeSlot.day); val timeSlotApi = "${uiTimeSlot.startTime}:00 - ${uiTimeSlot.endTime}:00"
+        return try { when (uiCourse) {
+            is Course.Theory -> Slot( id = uiTimeSlot.id, semester = semesterApi, day = dayApi, timeSlotString = timeSlotApi, lectureType = "Theory", subject = uiCourse.name, subjectCode = uiCourse.code.takeIf { it != "N/A" }, professorCode = uiCourse.professor.takeIf { it != "N/A" }, batch = batchIdentifier, professorName = findProfessorName(uiCourse.professor) )
+            is Course.Lab -> { /* ... logic to find correct subject/prof based on batchIdentifier ... */
+                val subjectName: String; val subjectCode: String?; val professorCode: String?; val professorName: String?
+                if (batchIdentifier.equals(uiCourse.batch1BatchIdentifier, ignoreCase = true)) { subjectName = uiCourse.batch1Subject; subjectCode = uiCourse.batch1SubjectCode?.takeIf { it != "N/A" } ?: findSubjectCode(subjectName)?.takeIf { it != "N/A" }; professorCode = uiCourse.batch1Professor.takeIf { it != "N/A" }; professorName = findProfessorName(uiCourse.batch1Professor) }
+                else if (batchIdentifier.equals(uiCourse.batch2BatchIdentifier, ignoreCase = true)) { subjectName = uiCourse.batch2Subject; subjectCode = uiCourse.batch2SubjectCode?.takeIf { it != "N/A" } ?: findSubjectCode(subjectName)?.takeIf { it != "N/A" }; professorCode = uiCourse.batch2Professor.takeIf { it != "N/A" }; professorName = findProfessorName(uiCourse.batch2Professor) }
+                else { Log.w("VM", "Delete object creation: BatchIdentifier '$batchIdentifier' didn't match B1/B2. Using B1 details."); subjectName = uiCourse.batch1Subject; subjectCode = uiCourse.batch1SubjectCode?.takeIf { it != "N/A" } ?: findSubjectCode(subjectName)?.takeIf { it != "N/A" }; professorCode = uiCourse.batch1Professor.takeIf { it != "N/A" }; professorName = findProfessorName(uiCourse.batch1Professor) }
+                Slot( id = uiTimeSlot.id, semester = semesterApi, day = dayApi, timeSlotString = timeSlotApi, lectureType = "Practical", subject = subjectName, subjectCode = subjectCode, professorCode = professorCode, batch = batchIdentifier, professorName = professorName )
+            } } } catch (e: Exception) { Log.e("VM", "Err createBackendSlotForDelete: ${e.message}"); null }
+    }
+
+    // --- Save Slot (MODIFIED for ADD mode ID handling) ---
     fun saveSlot(inputData: DialogInputData) {
         val targetSlot = _uiState.value.dialogTargetSlot ?: return
         val mode = _uiState.value.dialogMode
         val semesterName = _uiState.value.selectedSemester
-        Log.d("ViewModel", "Attempting to ${mode.name.lowercase()} slot at ${targetSlot.startTime}")
+        Log.d("ViewModel", "Attempting to ${mode.name.lowercase()} slot at ${targetSlot.startTime} (Target ID: ${targetSlot.id})") // Log target ID
 
         viewModelScope.launch {
             _uiState.update { it.copy(isSavingSlot = true) }; var success = false; val op = mode.name.lowercase(); var errorMsg = "Failed to $op class"
             try {
-                // --- Step 1: Prepare NEW slot data ---
-                val newBackendSlots = createBackendSlotsForSave(inputData, targetSlot, semesterName)
+                // --- Step 1: Prepare NEW slot data (Pass mode to helper) ---
+                val newBackendSlots = createBackendSlotsForSave(inputData, targetSlot, semesterName, mode) // Pass mode
                 if (newBackendSlots.isEmpty()) throw IllegalStateException("Could not prepare data for saving.")
 
-                // --- Step 2: Perform API Operations (within IO context) ---
+                // --- Step 2: Perform API Operations ---
                 withContext(Dispatchers.IO) {
                     // --- EDIT Mode: Delete Original Slot(s) First ---
                     if (mode == DialogMode.EDIT) {
                         val originalCourse = targetSlot.course ?: throw IllegalStateException("Original course missing.")
+                        // Ensure we only try to delete if the original slot has a valid backend ID
+                        if (targetSlot.id < 0) throw IllegalStateException("Cannot edit a slot without a valid backend ID.")
 
+                        // ... (existing delete logic within EDIT mode remains the same) ...
                         val slotsToDelete = mutableListOf<Slot?>()
-                        if (originalCourse is Course.Theory) {
-                            // Theory: Delete one record with "All" batch
-                            slotsToDelete.add(createBackendSlotObjectForDelete(targetSlot, originalCourse, semesterName, "All"))
-                        } else if (originalCourse is Course.Lab) {
-                            // Lab: Delete potentially two records, one for each specific batch stored
-                            Log.d("VM", "Edit Lab: Preparing delete for B1 (${originalCourse.batch1BatchIdentifier}) and B2 (${originalCourse.batch2BatchIdentifier})")
-                            slotsToDelete.add(createBackendSlotObjectForDelete(targetSlot, originalCourse, semesterName, originalCourse.batch1BatchIdentifier))
-                            // Only add B2 delete if identifiers are different (handles "All" batch labs mapped earlier)
-                            if (originalCourse.batch1BatchIdentifier != originalCourse.batch2BatchIdentifier) {
-                                slotsToDelete.add(createBackendSlotObjectForDelete(targetSlot, originalCourse, semesterName, originalCourse.batch2BatchIdentifier))
-                            }
-                        }
-
-                        // Filter out nulls (if object creation failed) and check if any delete is needed
-                        val validSlotsToDelete = slotsToDelete.filterNotNull()
-                        if (validSlotsToDelete.isEmpty() && slotsToDelete.isNotEmpty()){
-                            throw IllegalStateException("Could not prepare original slot object(s) for delete.")
-                        }
-
+                        if (originalCourse is Course.Theory) { slotsToDelete.add(createBackendSlotObjectForDelete(targetSlot, originalCourse, semesterName, "All")) }
+                        else if (originalCourse is Course.Lab) { slotsToDelete.add(createBackendSlotObjectForDelete(targetSlot, originalCourse, semesterName, originalCourse.batch1BatchIdentifier)); if (originalCourse.batch1BatchIdentifier != originalCourse.batch2BatchIdentifier) { slotsToDelete.add(createBackendSlotObjectForDelete(targetSlot, originalCourse, semesterName, originalCourse.batch2BatchIdentifier)) } }
+                        val validSlotsToDelete = slotsToDelete.filterNotNull(); if (validSlotsToDelete.isEmpty() && slotsToDelete.isNotEmpty()){ throw IllegalStateException("Could not prepare original slot object(s) for delete.") }
                         Log.d("VM", "Update Step 1: Deleting original slots: $validSlotsToDelete")
-                        validSlotsToDelete.forEach { slotToDeleteObject ->
-                            Log.d("VM", "Deleting: $slotToDeleteObject")
-                            val delResp = timetableApi.deleteSlot(slotToDelete = slotToDeleteObject) // Assumes @HTTP
-                            if (!delResp.isSuccessful) {
-                                // If even one delete fails, stop the whole edit operation
-                                errorMsg = "Update Error: Removing old failed for batch ${slotToDeleteObject.batch} (Code: ${delResp.code()})"
-                                Log.e("VM", errorMsg)
-                                throw HttpException(delResp)
-                            }
-                            Log.i("VM", "Delete successful for batch ${slotToDeleteObject.batch}")
-                        }
+                        validSlotsToDelete.forEach { slotToDeleteObject -> /* ... delete API call ... */ Log.d("VM", "Deleting: $slotToDeleteObject"); val delResp = timetableApi.deleteSlot(slotToDelete = slotToDeleteObject); if (!delResp.isSuccessful) { errorMsg = "Update Error: Removing old failed for batch ${slotToDeleteObject.batch} (Code: ${delResp.code()})"; Log.e("VM", errorMsg); throw HttpException(delResp) }; Log.i("VM", "Delete successful for batch ${slotToDeleteObject.batch}") }
                         Log.i("VM", "Update Step 1: All Deletes successful.")
                     } // --- End EDIT Mode Delete Step ---
 
-                    // --- ADD Operation (Common to ADD mode and Step 2 of EDIT mode) ---
+                    // --- ADD Operation (Common to ADD and Step 2 of EDIT) ---
+                    // The newBackendSlots created by createBackendSlotsForSave
+                    // will have id=null if mode was ADD.
                     Log.d("VM", "${if (mode == DialogMode.EDIT) "Update Step 2" else "Add Step 1"}: Adding slots $newBackendSlots")
                     var addCount = 0
                     newBackendSlots.forEach { slotToAdd ->
-                        Log.d("VM", "Attempting add: $slotToAdd")
-                        val addResp = timetableApi.addSlot(slotToAdd)
+                        Log.d("VM", "Attempting add: $slotToAdd") // Slot ID should be null here if mode was ADD
+                        val addResp = timetableApi.addSlot(slotToAdd) // API call for adding
                         if (!addResp.isSuccessful) { errorMsg = "Error ${if (mode == DialogMode.EDIT) "adding updated" else "adding new"} class (Code: ${addResp.code()})"; Log.e("VM", "$errorMsg - Body: ${slotToAdd}"); throw HttpException(addResp) }
                         Log.i("VM", "Add successful for $slotToAdd"); addCount++
                     }
-                    // Consider success only if the number of adds matches expected (1 for Theory, 2 for Lab)
                     success = addCount == newBackendSlots.size
 
                 } // End withContext(Dispatchers.IO)
@@ -533,157 +403,188 @@ class TimetableViewModel : ViewModel() {
         } // End viewModelScope.launch
     }
 
-    // Helper: Create Backend Slot(s) for SAVE (Add) Request Body
-    // Helper: Create Backend Slot(s) for SAVE (Add) Request Body
-    // ** No location, Sets correct Batch for Practicals **
-    private fun createBackendSlotsForSave(inputData: DialogInputData, targetSlot: TimeSlot, semesterName: String): List<Slot> {
-        val semesterApi = mapUiSemesterToApiString(semesterName) ?: return emptyListLog("Semester map failed"); val dayApi = mapWeekdayTabToApiString(targetSlot.day); val timeSlotApi = "${targetSlot.startTime}:00 - ${targetSlot.endTime}:00"
-        val sub1 = _uiState.value.subjects.find { it.id == inputData.subject1Id }; val prof1 = _uiState.value.professors.find { it.id == inputData.professor1Id }; if (sub1 == null || prof1 == null) return emptyListLog("S1/P1 lookup failed")
-        val slots = mutableListOf<Slot>(); try { if (inputData.lectureType.equals("Theory", ignoreCase = true)) { slots.add(Slot(semester=semesterApi, day=dayApi, timeSlotString=timeSlotApi, lectureType="Theory", subject=sub1.name, subjectCode=sub1.code, professorCode=prof1.code, batch="All", professorName=prof1.name /* Add other required Slot fields */)) } else if (inputData.lectureType.equals("Practical", ignoreCase = true)) { val sub2 = _uiState.value.subjects.find { it.id == inputData.subject2Id }; val prof2 = _uiState.value.professors.find { it.id == inputData.professor2Id }; if (sub2 == null || prof2 == null) return emptyListLog("S2/P2 lookup failed");
-            // Batch 1
-            slots.add(Slot(semester=semesterApi, day=dayApi, timeSlotString=timeSlotApi, lectureType="Practical", subject=sub1.name, subjectCode=sub1.code, professorCode=prof1.code, batch="Batch1", professorName=prof1.name /* Add other fields */)); // Use "Batch1"
-            // Batch 2
-            slots.add(Slot(semester=semesterApi, day=dayApi, timeSlotString=timeSlotApi, lectureType="Practical", subject=sub2.name, subjectCode=sub2.code, professorCode=prof2.code, batch="Batch2", professorName=prof2.name /* Add other fields */)) // Use "Batch2"
-            Log.d("createBackendSlotsForSave", "Created Practical slots: $slots")
-        } else { return emptyListLog("Unknown lecture type") } } catch (e: Exception) { Log.e("VM", "Err createBackendSlotsForSave: ${e.message}"); return emptyList() }; return slots
+    // --- Helper: Create Backend Slot(s) for SAVE (MODIFIED) ---
+    // Now accepts DialogMode to handle ID correctly for ADD vs EDIT
+    // --- Helper: Create Backend Slot(s) for SAVE (CORRECTED ID Handling) ---
+    private fun createBackendSlotsForSave(
+        inputData: DialogInputData,
+        targetSlot: TimeSlot, // UI slot (might have negative ID if empty)
+        semesterName: String,
+        mode: DialogMode // Keep parameter
+    ): List<Slot> {
+        val semesterApi = mapUiSemesterToApiString(semesterName) ?: return emptyListLog("Semester map failed")
+        val dayApi = mapWeekdayTabToApiString(targetSlot.day)
+        val timeSlotApi = "${targetSlot.startTime}:00 - ${targetSlot.endTime}:00" // Ensure format matches backend
+
+        // Lookup subject and professor details
+        val sub1 = _uiState.value.subjects.find { it.id == inputData.subject1Id }
+        val prof1 = _uiState.value.professors.find { it.id == inputData.professor1Id }
+        if (sub1 == null || prof1 == null) return emptyListLog("S1/P1 lookup failed (IDs: ${inputData.subject1Id}/${inputData.professor1Id})")
+
+        val slots = mutableListOf<Slot>()
+        try {
+            // --- Determine the ID to use (MUST be Int) ---
+            val idForApiCall: Int // Now declared as non-nullable Int
+
+            if (mode == DialogMode.ADD) {
+                // For ADD mode, send 0 (or the value your backend expects for a NEW record).
+                // Assuming 0 signifies "create new" to the backend.
+                idForApiCall = 0 // <<< SET ID TO 0 (or backend default) FOR ADD
+                Log.d("SaveHelper", "Mode is ADD, setting ID to $idForApiCall for API call.")
+            } else { // mode == DialogMode.EDIT
+
+                if (targetSlot.id <= 0) { // Check against 0 as well, since 0 might mean "new"
+                    Log.e("SaveHelper", "Mode is EDIT, but targetSlot ID is invalid (${targetSlot.id}). Cannot proceed.")
+                    return emptyListLog("Invalid target ID for edit")
+                }
+                idForApiCall = targetSlot.id
+                Log.d("SaveHelper", "Mode is EDIT, using target ID $idForApiCall for API call.")
+            }
+
+            // --- Construct Slot objects using the non-nullable idForApiCall ---
+            if (inputData.lectureType.equals("Theory", ignoreCase = true)) {
+                slots.add(
+                    Slot(
+                        id = idForApiCall, // Use the Int ID
+                        semester = semesterApi, day = dayApi, timeSlotString = timeSlotApi,
+                        lectureType = "Theory",
+                        subject = sub1.name, subjectCode = sub1.code,
+                        professorCode = prof1.code, batch = "All",
+                        professorName = prof1.name
+                        // Add other required Slot fields...
+                    )
+                )
+                Log.d("SaveHelper", "Prepared Theory slot: ${slots.last()}")
+            } else if (inputData.lectureType.equals("Practical", ignoreCase = true)) {
+                val sub2 = _uiState.value.subjects.find { it.id == inputData.subject2Id }
+                val prof2 = _uiState.value.professors.find { it.id == inputData.professor2Id }
+                if (sub2 == null || prof2 == null) return emptyListLog("S2/P2 lookup failed (IDs: ${inputData.subject2Id}/${inputData.professor2Id})")
+
+                // Batch 1 (Use the same determined Int ID)
+                slots.add(
+                    Slot(
+                        id = idForApiCall, // Use the Int ID
+                        semester = semesterApi, day = dayApi, timeSlotString = timeSlotApi,
+                        lectureType = "Practical",
+                        subject = sub1.name, subjectCode = sub1.code,
+                        professorCode = prof1.code, batch = "Batch1",
+                        professorName = prof1.name
+                        // Add other fields...
+                    )
+                )
+                // Batch 2 (Use the same determined Int ID)
+                // Note: Backend needs to handle this - either it ignores the ID on the second
+                // object during an ADD, or it uses the ID for an UPDATE on both.
+                slots.add(
+                    Slot(
+                        id = idForApiCall, // Use the Int ID
+                        semester = semesterApi, day = dayApi, timeSlotString = timeSlotApi,
+                        lectureType = "Practical",
+                        subject = sub2.name, subjectCode = sub2.code,
+                        professorCode = prof2.code, batch = "Batch2",
+                        professorName = prof2.name
+                        // Add other fields...
+                    )
+                )
+                Log.d("SaveHelper", "Prepared Practical slots: $slots")
+            } else {
+                return emptyListLog("Unknown lecture type: ${inputData.lectureType}")
+            }
+        } catch (e: Exception) {
+            Log.e("VM", "Err createBackendSlotsForSave: ${e.message}", e)
+            return emptyList()
+        }
+        return slots
     }
 
     private fun emptyListLog(message: String): List<Slot> { Log.e("VM", "createBackendSlotsForSave failed: $message"); return emptyList() }
 
 
-    // --- Mapping Helpers & Dropdown Loader ---
-    private fun mapUiSemesterToApiString(uiSemester: String): String? { return when (uiSemester) { "Sem 1"->"First"; "Sem 2"->"Second"; "Sem 3"->"Third"; "Sem 4"->"Fourth"; "Sem 5"->"Fifth"; "Sem 6"->"Sixth"; "Sem 7"->"Seventh"; "Sem 8"->"Eighth"; else -> null } }
-    private fun mapWeekdayTabToApiString(day: WeekdayTab): String { return when (day) { WeekdayTab.MON -> "Monday"; WeekdayTab.TUE -> "Tuesday"; WeekdayTab.WED -> "Wednesday"; WeekdayTab.THU -> "Thursday"; WeekdayTab.FRI -> "Friday"; WeekdayTab.SAT -> "Saturday" } }
-    private fun findSubjectCode(subjectName: String?): String? { return _uiState.value.subjects.find { it.name == subjectName }?.code ?: "NA" }
-    private fun findBatchName(subjectName: String?): String? { return "All" } // TODO: Needs logic if labs aren't always "All"
-    private fun findLocation(subjectId: Int?, professorId: Int?): String? { return "Room TBD" } // TODO: Needs logic
-    private fun findProfessorName(professorCode: String?): String? { return _uiState.value.professors.find { it.code == professorCode }?.name }
-    // ** loadDropdownDataIfNeeded using STRING semester param **
-    private fun loadDropdownDataIfNeeded(
-        forceReload: Boolean = false,
-        // Add parameter to receive the semester explicitly
-        selectedSemesterForLoad: String = _uiState.value.selectedSemester
-    ) {
-        // ... (Keep the initial checks using forceReload and isLoadingDropdownData) ...
-        if (!forceReload && (_uiState.value.subjects.isNotEmpty() && _uiState.value.professors.isNotEmpty()) || _uiState.value.isLoadingDropdownData) { /* ... skip logic ... */ return }
-        if (forceReload) { Log.d("VM", "Force reload dropdowns."); _uiState.update { it.copy(subjects = emptyList()) } }
-
+    // --- Mapping Helpers & Dropdown Loader (Keep as is) ---
+    private fun mapUiSemesterToApiString(uiSemester: String): String? { /* ... same ... */ return when (uiSemester) { "Sem 1"->"First"; "Sem 2"->"Second"; "Sem 3"->"Third"; "Sem 4"->"Fourth"; "Sem 5"->"Fifth"; "Sem 6"->"Sixth"; "Sem 7"->"Seventh"; "Sem 8"->"Eighth"; else -> null } }
+    private fun mapWeekdayTabToApiString(day: WeekdayTab): String { /* ... same ... */ return when (day) { WeekdayTab.MON -> "Monday"; WeekdayTab.TUE -> "Tuesday"; WeekdayTab.WED -> "Wednesday"; WeekdayTab.THU -> "Thursday"; WeekdayTab.FRI -> "Friday"; WeekdayTab.SAT -> "Saturday" } }
+    private fun findSubjectCode(subjectName: String?): String? { /* ... same ... */ return _uiState.value.subjects.find { it.name == subjectName }?.code } // Removed ?: "NA" - let null be null
+    private fun findProfessorName(professorCode: String?): String? { /* ... same ... */ return _uiState.value.professors.find { it.code == professorCode }?.name }
+    private fun loadDropdownDataIfNeeded(forceReload: Boolean = false, selectedSemesterForLoad: String = _uiState.value.selectedSemester) { /* ... same ... */
+        if (!forceReload && (_uiState.value.subjects.isNotEmpty() && _uiState.value.professors.isNotEmpty()) || _uiState.value.isLoadingDropdownData) { Log.v("Dropdown", "Skipping load."); return }
+        if (forceReload) { Log.d("VM", "Force reload dropdowns."); _uiState.update { it.copy(subjects = emptyList(), professors = emptyList()) } } // Clear both on force reload
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingDropdownData = true) }
-            // *** Use the PASSED parameter for logging and mapping ***
-            Log.d("ViewModel", "Loading dropdown data for specified semester: $selectedSemesterForLoad")
+            Log.d("ViewModel", "Loading dropdown data for semester: $selectedSemesterForLoad")
             try {
-                val profsDeferred = async(Dispatchers.IO) { /* ... fetch professors logic ... */ if (_uiState.value.professors.isEmpty() || forceReload) timetableApi.getProfessors() else _uiState.value.professors }
+                val profsDeferred = async(Dispatchers.IO) { if (_uiState.value.professors.isEmpty() || forceReload) timetableApi.getProfessors() else _uiState.value.professors }
+                val semApiString = mapUiSemesterToApiString(selectedSemesterForLoad) ?: throw IllegalStateException("Invalid semester: $selectedSemesterForLoad")
+                val semInt = when(semApiString){ "First"->1; "Second"->2; "Third"->3; "Fourth"->4; "Fifth"->5; "Sixth"->6; "Seventh"->7; "Eighth"->8; else -> throw IllegalStateException("Cannot map API sem string '$semApiString'") }
+                Log.d("ViewModel", "Dropdown Fetch Params -> UI Sem: $selectedSemesterForLoad, API String: $semApiString, INT Param: $semInt")
+                val subsDeferred = async(Dispatchers.IO) { timetableApi.getSubjectsForSemester(semInt) }
 
-                // *** Use the PASSED parameter to map to API string ***
-                val semApiString = mapUiSemesterToApiString(selectedSemesterForLoad)
-                    ?: throw IllegalStateException("Invalid semester for dropdown load: $selectedSemesterForLoad")
+                val profs = profsDeferred.await(); val subsResponse = subsDeferred.await()
 
-                // *** Use the result of that mapping to get the Int param ***
-                val sem = when(semApiString){ "First"->1; "Second"->2; "Third"->3; "Fourth"->4; "Fifth"->5; "Sixth"->6; "Seventh"->7; "Eighth"->8; else -> throw IllegalStateException("Cannot map API sem string '$semApiString'") }
-
-                // *** Use the PASSED parameter in logging ***
-                Log.d("ViewModel", "Dropdown Fetch Params -> UI Sem Passed: $selectedSemesterForLoad, API String: $semApiString, INT Param Sent: $sem")
-
-                // Call API with the correctly derived Integer parameter
-                val subsDeferred = async(Dispatchers.IO) { timetableApi.getSubjectsForSemester(sem) }
-
-                val profs = profsDeferred.await(); val subs = subsDeferred.await()
-                _uiState.update {
-                    it.copy(
-                        subjects = subs.subjects.sortedBy(Subject::name),
-                        professors = profs.sortedBy(ProfessorModel::name),
-                        isLoadingDropdownData = false
-                    )
+                // Check if the response structure is SubjectApiResponse
+                if (subsResponse is SubjectApiResponse) {
+                    _uiState.update {
+                        it.copy(
+                            subjects = subsResponse.subjects.sortedBy(Subject::name), // Access subjects list
+                            professors = profs.sortedBy(ProfessorModel::name),
+                            isLoadingDropdownData = false
+                        )
+                    }
+                    Log.d("ViewModel", "Dropdown data loaded successfully for $selectedSemesterForLoad. Subs: ${subsResponse.subjects.size}, Profs: ${profs.size}")
+                } else {
+                    Log.e("ViewModel", "Unexpected response type for subjects: ${subsResponse::class.java.name}")
+                    throw IllegalStateException("Incorrect data structure for subjects")
                 }
-                Log.d("ViewModel", "Dropdown data loaded successfully for $selectedSemesterForLoad.") // Log correct semester
-            } catch (e: Exception) { /* ... (Error handling as before) ... */ }
+            } catch (e: Exception) { Log.e("ViewModel", "Error loading dropdown data: ${e.message}", e); _uiState.update { it.copy(isLoadingDropdownData = false) }; showOverlayMessage("Failed to load subjects/professors", Color.Red, Color.White)}
         }
     }
     private fun clearCacheForSlot(slot: TimeSlot) { timetableDataCache.remove(Pair(_uiState.value.selectedSemester, slot.day)); Log.d("VM", "Cache cleared for ${_uiState.value.selectedSemester}/${slot.day}") }
 
-    // --- Overlay Message Management ---
-    private fun showOverlayMessage(text: String, backgroundColor: Color, textColor: Color) { overlayDismissJob?.cancel(); val nm = TimetableOverlayMessage(text=text, backgroundColor=backgroundColor, textColor=textColor); _uiState.update { it.copy(overlayMessage = nm) }; overlayDismissJob = viewModelScope.launch { delay(3000L); if (_uiState.value.overlayMessage?.id == nm.id) _uiState.update { it.copy(overlayMessage = null) } } }
-    fun dismissOverlayMessage() { overlayDismissJob?.cancel(); _uiState.update { it.copy(overlayMessage = null) } }
+    // --- Overlay Message Management (Keep as is) ---
+    private fun showOverlayMessage(text: String, backgroundColor: Color, textColor: Color) { /* ... same ... */ overlayDismissJob?.cancel(); val nm = TimetableOverlayMessage(text=text, backgroundColor=backgroundColor, textColor=textColor); _uiState.update { it.copy(overlayMessage = nm) }; overlayDismissJob = viewModelScope.launch { delay(3000L); if (_uiState.value.overlayMessage?.id == nm.id) _uiState.update { it.copy(overlayMessage = null) } } }
+    fun dismissOverlayMessage() { /* ... same ... */ overlayDismissJob?.cancel(); _uiState.update { it.copy(overlayMessage = null) } }
 
-    // --- Drag/Drop (Local Only) ---
-    // --- Drag/Drop (Local Only) ---
-    fun moveOrSwapSlotItem(
-        draggedIndex: Int,
-        targetIndex: Int,
-        bgColor: Color, // Colors for overlay message
-        textColor: Color,
-        errorBg: Color,
-        errorText: Color
-    ) {
-        val currentSemester = _uiState.value.selectedSemester
-        val currentDay = _uiState.value.selectedDay
-        Log.i("ViewModel", "Attempting local move/swap: $draggedIndex -> $targetIndex for $currentSemester / $currentDay")
-
-        // Get a mutable copy of the *current* state's list
+    // --- Drag/Drop (Keep your existing swap logic) ---
+    fun moveOrSwapSlotItem(draggedIndex: Int, targetIndex: Int, bgColor: Color, textColor: Color, errorBg: Color, errorText: Color) { /* ... your existing swap logic ... */
+        val currentSemester = _uiState.value.selectedSemester; val currentDay = _uiState.value.selectedDay; Log.i("ViewModel", "Attempting SWAP: $draggedIndex <-> $targetIndex for $currentSemester / $currentDay")
         val originalSlots = _uiState.value.timeSlots
-        val workingSlots = originalSlots.toMutableList()
+        if (draggedIndex == targetIndex || draggedIndex !in originalSlots.indices || targetIndex !in originalSlots.indices) { Log.w("ViewModel", "Invalid indices."); if (draggedIndex != targetIndex) showOverlayMessage("Invalid drop position", errorBg, errorText); return }
+        val draggedSlot = originalSlots[draggedIndex]; val targetSlot = originalSlots[targetIndex]
+        // Allow swapping empty slots, but not Recess
+        if (draggedSlot.id == RECESS_SLOT_ID || targetSlot.id == RECESS_SLOT_ID) { Log.w("ViewModel", "Attempted swap involving Recess."); showOverlayMessage("Cannot swap with Recess Break", errorBg, errorText); return }
+        // Need valid backend IDs to perform API swap
+        if (draggedSlot.id < 0 || targetSlot.id < 0) { Log.w("ViewModel", "Attempted swap involving an empty slot without a backend ID."); showOverlayMessage("Cannot swap empty slots yet", errorBg, errorText); return } // Prevent API call for now if empty slots involved
 
-        // --- Validations ---
-        if (draggedIndex == targetIndex || draggedIndex !in workingSlots.indices || targetIndex !in workingSlots.indices) {
-            Log.w("ViewModel", "Invalid indices for move/swap.")
-            if (draggedIndex != targetIndex) showOverlayMessage("Invalid drop position", errorBg, errorText)
-            return
+        Log.d("ViewModel", "Validation passed for swap.")
+        val idDragged = draggedSlot.id; val idTarget = targetSlot.id
+        // Optimistic UI Update
+        val locallySwappedSlots = originalSlots.toMutableList().apply { val tempCourse = this[draggedIndex].course; this[draggedIndex] = this[draggedIndex].copy(course = this[targetIndex].course); this[targetIndex] = this[targetIndex].copy(course = tempCourse) }.toList()
+        val cacheKey = Pair(currentSemester, currentDay); timetableDataCache[cacheKey] = locallySwappedSlots
+        _uiState.update { it.copy(timeSlots = locallySwappedSlots, isSavingSlot = true) }; Log.d("ViewModel", "Local UI updated optimistically.")
+        // API Call
+        viewModelScope.launch {
+            var success = false; var messageFromServer = "Slots swapped"; var errorMsg = "Failed to swap slots on server"
+            try {
+                Log.d("ViewModel", "Starting API sync for swap...")
+                val payload = SwapRequest(slot1Id = idDragged, slot2Id = idTarget)
+                Log.d("ViewModel", "Prepared API Payload: $payload")
+                withContext(Dispatchers.IO) {
+                    Log.i("ViewModel", "Calling swapTimetableSlots API...")
+                    val response = timetableApi.swapTimetableSlots(payload)
+                    Log.i("ViewModel", "API call finished.")
+                    if (response.isSuccessful && response.body() != null) {
+                        success = true; messageFromServer = response.body()?.message ?: "Slots swapped successfully"; Log.i("ViewModel", "Swap successful: ${response.body()?.message}")
+                    } else {
+                        val errorBody = response.errorBody()?.string(); val parsedError = try { Gson().fromJson(errorBody, SwapResponse::class.java)?.error } catch (e: Exception) { null }; errorMsg = parsedError ?: errorBody ?: "Unknown swap error (Code: ${response.code()})"; Log.e("ViewModel", "Swap failed: $errorMsg"); throw HttpException(response)
+                    }
+                }
+            } catch (e: Exception) { Log.e("ViewModel", "Exception during swap sync: ${e.message}", e); success = false; if (e !is HttpException) { errorMsg = if (e is IOException) "Network error" else "Unexpected swap error" } }
+            finally {
+                Log.d("ViewModel", "Swap sync finally block. Success: $success.")
+                _uiState.update { it.copy(isSavingSlot = false) }
+                if (success) { showOverlayMessage(messageFromServer, bgColor, textColor); clearCacheForSlot(draggedSlot); loadTimetableData(currentSemester, currentDay) }
+                else { showOverlayMessage(errorMsg, errorBg, errorText); Log.w("ViewModel", "Swap sync failed. Reloading data to revert."); clearCacheForSlot(draggedSlot); loadTimetableData(currentSemester, currentDay) }
+            }
         }
-        val draggedSlot = workingSlots[draggedIndex]
-        val targetSlot = workingSlots[targetIndex]
-        if (draggedSlot.startTime == RECESS_START_TIME || targetSlot.startTime == RECESS_START_TIME) {
-            Log.w("ViewModel", "Attempted move/swap involving Recess slot.")
-            showOverlayMessage("Cannot move or drop onto Recess Break", errorBg, errorText)
-            return
-        }
-        if (draggedSlot.course == null) {
-            Log.w("ViewModel", "Attempted to drag an empty slot.")
-            showOverlayMessage("Cannot move empty slot", errorBg, errorText)
-            return
-        }
-        // --- End Validations ---
-
-
-        Log.d("ViewModel", "Performing local swap/move operation...")
-        val draggedCourse = draggedSlot.course!! // Already checked not null
-        val targetCourse = targetSlot.course
-
-        // --- Perform the swap/move on the 'workingSlots' list ---
-        if (targetCourse != null) { // SWAP
-            workingSlots[draggedIndex] = draggedSlot.copy(course = targetCourse)
-            workingSlots[targetIndex] = targetSlot.copy(course = draggedCourse)
-            Log.d("ViewModel", "Local SWAP performed.")
-            showOverlayMessage("Swapped items (Locally)", bgColor, textColor)
-        } else { // MOVE
-            workingSlots[targetIndex] = targetSlot.copy(course = draggedCourse)
-            workingSlots[draggedIndex] = draggedSlot.copy(course = null) // Make original slot empty
-            Log.d("ViewModel", "Local MOVE performed.")
-            showOverlayMessage("Moved item to ${targetSlot.startTime} (Locally)", bgColor, textColor)
-        }
-
-        // --- Post-Operation Handling (Recess check and Sorting) ---
-        // Pass the MODIFIED workingSlots list to ensureRecessSlot
-        // This function also sorts the list by time, which is expected.
-        val finalSlotsAfterMove = ensureFixedRecessSlot(workingSlots, currentSemester, currentDay)
-        Log.d("ViewModel", "Recess ensured and list sorted after move/swap.")
-
-        // --- Update Cache ---
-        val cacheKey = Pair(currentSemester, currentDay)
-        timetableDataCache[cacheKey] = finalSlotsAfterMove
-        Log.d("ViewModel", "Cache updated for $cacheKey after move/swap.")
-
-        // --- Update UI State ---
-        // Log the list state just before updating the UI state
-        Log.d("ViewModel", "Updating UI state with swapped/moved list. Final count: ${finalSlotsAfterMove.size}")
-        // finalSlotsAfterMove.forEachIndexed { index, slot -> Log.v("ViewModel", " Final List [$index]: ${slot.startTime} - ${slot.course?.let { c -> if (c is Course.Theory) c.name else (c as Course.Lab).batch1Subject } ?: "EMPTY"}") } // Verbose logging if needed
-
-        _uiState.update {
-            // Ensure we create a new state object with the updated list
-            it.copy(timeSlots = finalSlotsAfterMove)
-        }
-        Log.i("ViewModel", "Local move/swap UI update complete.")
-        // NOTE: No API call here. Persistence would require separate logic.
     }
 
 } // End ViewModel

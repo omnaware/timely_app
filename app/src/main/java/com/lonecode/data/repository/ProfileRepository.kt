@@ -7,4 +7,5 @@ interface ProfileRepository {
 
     suspend fun updateProfile(updatedProfile: UserProfile, changes: Map<String, String>): UserProfile
 
+    suspend fun getUserDisplayName(): String?
 }

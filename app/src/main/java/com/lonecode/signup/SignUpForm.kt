@@ -344,11 +344,11 @@ private fun Step2Form(state: SignupState, viewModel: SignUpViewModel) {
         AnimatedVisibility(visible = state.role == UserRoles.PROFESSOR) {
             Column {
                 // Faculty ID (Professor)
-                InputField(
-                    value = state.facId, onValueChange = viewModel::onFacIdChange, hint = "Faculty ID",
-                    leadingIcon = R.drawable.ic_timetable // Example icon
-                )
-                Spacer(Modifier.height(10.dp))
+//                InputField(
+//                    value = state.facId, onValueChange = viewModel::onFacIdChange, hint = "Faculty ID",
+//                    leadingIcon = R.drawable.ic_timetable // Example icon
+//                )
+//                Spacer(Modifier.height(10.dp))
 
                 // Contact No (Professor)
                 InputField(

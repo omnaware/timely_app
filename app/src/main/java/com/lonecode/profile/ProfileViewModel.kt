@@ -114,14 +114,14 @@ class ProfileViewModel : ViewModel() {
         }
     }
 
-    fun updateEmail(newEmail: String) {
-        _editableProfile.value = _editableProfile.value?.let {
-            when (it) {
-                is UserProfile.Professor -> it.copy(email = newEmail)
-                is UserProfile.Student -> it.copy(email = newEmail)
-            }
-        }
-    }
+//    fun updateEmail(newEmail: String) {
+//        _editableProfile.value = _editableProfile.value?.let {
+//            when (it) {
+//                is UserProfile.Professor -> it.copy(email = newEmail)
+//                is UserProfile.Student -> it.copy(email = newEmail)
+//            }
+//        }
+//    }
 
     fun updatePhone(newPhone: String) {
         _editableProfile.value = _editableProfile.value?.let {
@@ -140,11 +140,11 @@ class ProfileViewModel : ViewModel() {
             }
         }
     }
-    fun updateYearorExp(newYear: String) {
+    fun updateYearorExp(newSem: String) {
         _editableProfile.value = _editableProfile.value?.let {
             when (it) {
-                is UserProfile.Professor -> it.copy(experiance = newYear)
-                is UserProfile.Student -> it.copy(year = newYear)
+                is UserProfile.Professor -> it.copy(experiance = newSem)
+                is UserProfile.Student -> it.copy(sem = newSem)
             }
         }
     }
@@ -166,17 +166,17 @@ class ProfileViewModel : ViewModel() {
         when {
             old is UserProfile.Student && new is UserProfile.Student -> {
                 if (old.fullName != new.fullName) changed["name"] = new.fullName
-                if (old.email != new.email) changed["email"] = new.email
+//                if (old.email != new.email) changed["email"] = new.email
                 if (old.phoneNumber != new.phoneNumber) changed["contact_no"] = new.phoneNumber
                 if (old.department != new.department) changed["department"] = new.department
                 // Only fields that are editable
-                if(old.year != new.year) changed["year"] = new.year
-                if (old.rollno != new.year) changed["rollno"] = new.rollno
+                if(old.sem != new.sem) changed["sem"] = new.sem
+                if (old.rollno != new.sem) changed["rollno"] = new.rollno
             }
 
             old is UserProfile.Professor && new is UserProfile.Professor -> {
                 if (old.fullName != new.fullName) changed["name"] = new.fullName
-                if (old.email != new.email) changed["email"] = new.email
+//                if (old.email != new.email) changed["email"] = new.email
                 if (old.phoneNumber != new.phoneNumber) changed["contact_no"] = new.phoneNumber
                 if (old.department != new.department) changed["department"] = new.department
                 if(old.experiance != new.experiance) changed["exp"] = new.experiance

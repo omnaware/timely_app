@@ -37,7 +37,7 @@ sealed class Course {
 
 // --- TimeSlot ---
 data class TimeSlot(
-    val id: String,
+    val id: Int,
     val startTime: String,
     val endTime: String,
     val course: Course? = null,

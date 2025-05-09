@@ -5,6 +5,7 @@ import com.google.gson.annotations.SerializedName // If using Gson
 
 // Data class to directly map the API JSON response
 data class Slot(
+    @SerializedName("id") val id: Int,
     @SerializedName("batch") val batch: String?, // e.g., "All", "Batch 1", null
     @SerializedName("day") val day: String?, // e.g., "Friday", null
     @SerializedName("lecture_type") val lectureType: String?, // e.g., "Theory", "Practical", "Recess", null

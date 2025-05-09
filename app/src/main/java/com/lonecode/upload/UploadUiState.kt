@@ -2,6 +2,7 @@ package com.lonecode.upload
 
 
 import android.net.Uri
+import com.lonecode.data.models.upload.SemesterLtpData
 import kotlinx.serialization.json.JsonElement
 
 enum class UploadStatus { IDLE, UPLOADING, SUCCESS, ERROR }
@@ -22,5 +23,5 @@ data class UploadScreenState(
     val isUploadingAll: Boolean = false,
     val overallUploadMessage: String? = null,
     val showLtpDialog: Boolean = false,
-    val ltpDataForNav: Map<String, Any>? = null
+    val ltpDataForNav: List<SemesterLtpData>? = null
 )
